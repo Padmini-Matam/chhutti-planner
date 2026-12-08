@@ -6,7 +6,7 @@ Chhutti is an attendance leave planner for Indian college students who need to m
 
 ## Setup and commands (Windows PowerShell)
 
-These commands work once issue P1 creates the project skeleton.
+Run these from the repository root.
 If activation is blocked, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
 
 ```powershell
