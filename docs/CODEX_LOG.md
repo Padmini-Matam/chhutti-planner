@@ -1,2 +1,3 @@
 ﻿| Date | Stage | Surface | Model | Effort | Prompt (short) | Result | What I corrected |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 Dec | Understand | CLI | GPT-6-Luna | Low | Align understand doc with Stanley's all-subjects rule | 5 of 6 changes made | Codex skipped restoring the title (step 1); I caught it from the +6 -6 edit count and fixed it. Lesson: check every numbered step, not just the summary |
