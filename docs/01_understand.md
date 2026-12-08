@@ -44,4 +44,15 @@ Indian college students can be barred from exams if attendance falls below 75%, 
 
 | Date | Classmate (initials) | Year/Branch | Key answers | Assumptions affected |
 | --- | --- | --- | --- | --- |
+| 8 Dec | Student 1 | 4th yr AI&DS | Recorded as a group summary, see 02_findings.md | — |
+| 8 Dec | Student 2 | 4th yr IT | Recorded as a group summary, see 02_findings.md | — |
+| 8 Dec | Student 3 | 4th yr CSE | Recorded as a group summary, see 02_findings.md | — |
+| 8 Dec | Student 4 | 3rd yr AI&ML | Recorded as a group summary, see 02_findings.md | — |
+| 8 Dec | Student 5 | 3rd yr EEE | Recorded as a group summary, see 02_findings.md | — |
+| 8 Dec | Student 6 | 1st/2nd yr | Recorded as a group summary, see 02_findings.md | — |
+| 8 Dec | Student 7 | 1st/2nd yr | Recorded as a group summary, see 02_findings.md | — |
+| 8 Dec | Student 8 | 1st/2nd yr | Recorded as a group summary, see 02_findings.md | — |
+| 8 Dec | Student 9 | 1st/2nd yr | Recorded as a group summary, see 02_findings.md | — |
+
+Interviews were done by phone or in person on 8 Dec. Answers were not recorded per person; findings describe what most of the 9 said. Next round: record answers per person and include students from other colleges.
 
