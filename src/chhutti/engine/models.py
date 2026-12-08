@@ -1,0 +1,412 @@
+"""Validated input and result contracts for the attendance engine."""
+
+from datetime import date, datetime, time
+from decimal import Decimal
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class StrictModel(BaseModel):
+    """Base contract that rejects misspelled and unknown fields."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Semester(StrictModel):
+    """Dates and rule identity for one semester."""
+
+    id: str
+    label: str
+    start_date: date
+    end_date: date
+    exam_cutoff_date: date
+    timezone: str = "Asia/Kolkata"
+    rule_pack_id: str
+    rule_pack_version: int = Field(ge=1)
+    holidays: list[date] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_dates(self) -> "Semester":
+        """Require the exam cutoff within the semester."""
+        if not self.start_date <= self.exam_cutoff_date <= self.end_date:
+            raise ValueError("semester dates must satisfy start <= cutoff <= end")
+        return self
+
+
+class Subject(StrictModel):
+    """One separately identifiable theory or lab component."""
+
+    id: str
+    name: str
+    kind: Literal["theory", "lab"]
+
+
+class Slot(StrictModel):
+    """A recurring weekly class slot."""
+
+    id: str
+    subject_id: str
+    weekday: int = Field(ge=0, le=6)
+    start_time: time
+    end_time: time
+    periods: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def check_time(self) -> "Slot":
+        """Require a positive time interval."""
+        if self.start_time >= self.end_time:
+            raise ValueError("slot start must precede end")
+        return self
+
+
+class ExtraSession(StrictModel):
+    """An explicitly scheduled extra class."""
+
+    id: str
+    subject_id: str
+    date: date
+    start_time: time
+    periods: int = Field(gt=0)
+
+
+class Timetable(StrictModel):
+    """Subjects and recurring or extra class sessions."""
+
+    schema_version: int = Field(ge=1)
+    id: str
+    revision: int = Field(ge=1)
+    semester_id: str
+    subjects: list[Subject]
+    slots: list[Slot] = Field(default_factory=list)
+    extra_sessions: list[ExtraSession] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_references(self) -> "Timetable":
+        """Reject duplicate IDs, missing subjects and overlapping weekly slots."""
+        subject_ids = [item.id for item in self.subjects]
+        if len(subject_ids) != len(set(subject_ids)):
+            raise ValueError("duplicate subject IDs")
+        for collection in (self.slots, self.extra_sessions):
+            ids = [item.id for item in collection]
+            if len(ids) != len(set(ids)):
+                raise ValueError("duplicate class IDs")
+            if any(item.subject_id not in subject_ids for item in collection):
+                raise ValueError("class references unknown subject")
+        for weekday in range(7):
+            day_slots = sorted(
+                (slot for slot in self.slots if slot.weekday == weekday),
+                key=lambda slot: slot.start_time,
+            )
+            if any(
+                left.end_time > right.start_time
+                for left, right in zip(day_slots, day_slots[1:], strict=False)
+            ):
+                raise ValueError("overlapping slots on the same weekday")
+        return self
+
+
+class RuleSource(StrictModel):
+    """Evidence or assumption behind a rule pack."""
+
+    kind: Literal["official", "interview", "assumption"]
+    url: str | None = None
+    note: str
+
+
+class Thresholds(StrictModel):
+    """Normal attendance thresholds in percent."""
+
+    aggregate_pct: Decimal | None = Field(default=None, ge=0, le=100)
+    theory_pct: Decimal | None = Field(default=None, ge=0, le=100)
+    lab_pct: Decimal | None = Field(default=None, ge=0, le=100)
+
+
+class CountingRules(StrictModel):
+    """How sessions contribute to counted attendance."""
+
+    mode: Literal["periods", "sessions"]
+    default_theory_periods: int = Field(gt=0)
+    default_lab_periods: int = Field(gt=0)
+
+
+class RoundingRules(StrictModel):
+    """Eligibility and display rounding settings."""
+
+    eligibility: Literal["exact", "floor", "ceil", "half_up"]
+    digits: int = Field(ge=0)
+    display_digits: int = Field(ge=0)
+    confirmed: bool = False
+
+
+class CondonationRules(StrictModel):
+    """Conditional attendance relief policy."""
+
+    enabled: bool
+    minimum_pct: Decimal | None = Field(default=None, ge=0, le=100)
+    grounds: list[str] = Field(default_factory=list)
+    fee_inr: int | None = Field(default=None, ge=0)
+    requires_approval: bool = True
+    requires_certificate: bool = True
+
+
+class ODRules(StrictModel):
+    """On-duty absence treatment and cap."""
+
+    enabled: bool
+    treatment: Literal["exclude_denominator"] = "exclude_denominator"
+    requires_prior_approval: bool = True
+    max_weeks_per_semester: int | None = Field(default=None, ge=0)
+    cap_basis: Literal["calendar_days", "teaching_days"] = "calendar_days"
+    cap_basis_confirmed: bool = False
+
+
+class CutoffRules(StrictModel):
+    """Source and inclusivity of the exam cutoff."""
+
+    source: Literal["semester.exam_cutoff_date"] = "semester.exam_cutoff_date"
+    inclusive: bool = True
+
+
+class RulePack(StrictModel):
+    """Versioned university attendance policy."""
+
+    schema_version: int = Field(ge=1)
+    id: str
+    version: int = Field(ge=1)
+    label: str
+    status: Literal["draft", "illustrative", "verified"]
+    sources: list[RuleSource]
+    scope: Literal["aggregate", "per_subject"]
+    thresholds: Thresholds
+    counting: CountingRules
+    rounding: RoundingRules
+    condonation: CondonationRules
+    od: ODRules
+    cutoff: CutoffRules
+    assumptions: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_scope(self) -> "RulePack":
+        """Require the thresholds needed for the selected scope."""
+        if self.scope == "aggregate" and self.thresholds.aggregate_pct is None:
+            raise ValueError("aggregate scope requires aggregate_pct")
+        if self.scope == "per_subject" and (
+            self.thresholds.theory_pct is None or self.thresholds.lab_pct is None
+        ):
+            raise ValueError("per-subject scope requires theory_pct and lab_pct")
+        if self.condonation.enabled and self.condonation.minimum_pct is None:
+            raise ValueError("enabled condonation requires minimum_pct")
+        return self
+
+
+class PeriodRange(StrictModel):
+    """Inclusive estimate of nonnegative periods."""
+
+    minimum: int = Field(ge=0)
+    maximum: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def check_order(self) -> "PeriodRange":
+        """Require a nonempty range."""
+        if self.minimum > self.maximum:
+            raise ValueError("range minimum exceeds maximum")
+        return self
+
+
+class AttendanceBucket(StrictModel):
+    """Opening attendance in one subject or the whole semester."""
+
+    subject_id: str | None = None
+    attended_periods: int | None = Field(default=None, ge=0)
+    counted_periods: int | None = Field(default=None, ge=0)
+    excluded_od_periods: int = Field(default=0, ge=0)
+    attended_range: PeriodRange | None = None
+    counted_range: PeriodRange | None = None
+
+    @model_validator(mode="after")
+    def check_counts(self) -> "AttendanceBucket":
+        """Require feasible exact or estimated attendance."""
+        if (self.attended_periods is None) != (self.counted_periods is None):
+            raise ValueError("attended and counted periods must be supplied together")
+        if self.attended_periods is not None and self.attended_periods > self.counted_periods:
+            raise ValueError("attended periods exceed counted periods")
+        if (self.attended_range is None) != (self.counted_range is None):
+            raise ValueError("attended and counted ranges must be supplied together")
+        if self.attended_range and self.attended_range.minimum > self.counted_range.maximum:
+            raise ValueError("estimated attendance has no feasible pair")
+        return self
+
+
+class AttendanceSnapshot(StrictModel):
+    """Attendance totals supplied by the student as of one date."""
+
+    as_of: date
+    scope: Literal["aggregate", "per_subject"]
+    buckets: list[AttendanceBucket]
+    quality: Literal["exact", "estimate", "unknown"]
+    source: str
+    od_days_used: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def check_buckets(self) -> "AttendanceSnapshot":
+        """Keep bucket IDs unique and consistent with scope and quality."""
+        ids = [bucket.subject_id for bucket in self.buckets]
+        if len(ids) != len(set(ids)):
+            raise ValueError("duplicate attendance bucket IDs")
+        if self.scope == "aggregate" and (len(ids) != 1 or ids[0] is not None):
+            raise ValueError("aggregate snapshot requires one overall bucket")
+        if self.scope == "per_subject" and (not ids or any(id_ is None for id_ in ids)):
+            raise ValueError("per-subject snapshot requires subject buckets")
+        for bucket in self.buckets:
+            if self.quality == "exact" and bucket.attended_periods is None:
+                raise ValueError("exact snapshot requires counts")
+            if self.quality == "estimate" and bucket.attended_range is None:
+                raise ValueError("estimate snapshot requires ranges")
+            if self.quality == "unknown" and (
+                bucket.attended_periods is not None or bucket.attended_range is not None
+            ):
+                raise ValueError("unknown snapshot cannot contain attendance values")
+        return self
+
+
+class AttendanceRecord(StrictModel):
+    """Student correction for a dated class occurrence."""
+
+    occurrence_id: str
+    date: date
+    subject_id: str
+    status: Literal["present", "absent", "cancelled", "medical", "od", "unknown"]
+    approved: bool = False
+    note: str | None = None
+
+
+class LeavePlan(StrictModel):
+    """Proposed leave and forecast horizon."""
+
+    id: str
+    start_date: date
+    end_date: date
+    leave_type: Literal["personal", "medical", "od"]
+    approved: bool = False
+    attend_until_date: date | None = None
+    horizon_date: date
+    safety_buffer_pp: Decimal = Field(default=Decimal("2"), ge=0, le=100)
+
+    @model_validator(mode="after")
+    def check_dates(self) -> "LeavePlan":
+        """Require ordered leave and horizon dates."""
+        if self.start_date > self.end_date or self.horizon_date < self.end_date:
+            raise ValueError("leave dates or horizon are reversed")
+        return self
+
+
+class CalculationTrace(StrictModel):
+    """Inputs and rule source behind a displayed number."""
+
+    metric: str
+    formula: str
+    inputs: dict[str, Any]
+    units: str
+    rule_path: str
+    source: str
+    assumptions: list[str] = Field(default_factory=list)
+    value: Decimal | int | None
+
+
+class BucketResult(StrictModel):
+    """Attendance result for one enforced policy bucket."""
+
+    bucket_id: str
+    A: int = Field(ge=0)
+    T: int = Field(ge=0)
+    raw_pct: Decimal | None = None
+    eligibility_pct: Decimal | None = None
+    threshold_pct: Decimal = Field(ge=0, le=100)
+    margin_periods: Decimal
+    safe_skip_periods: int = Field(ge=0)
+    next_class_skip_count: int = Field(ge=0)
+    quality: Literal["exact", "estimate", "unknown"]
+    status: Literal["compliant", "conditional", "below_minimum", "unknown"]
+    traces: list[CalculationTrace] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_totals(self) -> "BucketResult":
+        """Prevent impossible result totals."""
+        if self.A > self.T:
+            raise ValueError("attended periods exceed counted periods")
+        return self
+
+
+class DashboardResult(StrictModel):
+    """Results and warnings for the current attendance snapshot."""
+
+    evaluated_at: date
+    buckets: list[BucketResult]
+    overall_status: Literal["compliant", "conditional", "below_minimum", "unknown"]
+    warnings: list[str] = Field(default_factory=list)
+    conditional_fee_inr: int | None = Field(default=None, ge=0)
+    traces: list[CalculationTrace] = Field(default_factory=list)
+
+
+class TimelinePoint(StrictModel):
+    """A dated dashboard state within a simulation."""
+
+    date: date
+    result: DashboardResult
+
+
+class MissedOccurrence(StrictModel):
+    """A class missed in a proposed leave plan."""
+
+    occurrence_id: str
+    date: date
+    subject_id: str
+    periods: int = Field(gt=0)
+
+
+class SimulationResult(StrictModel):
+    """Baseline and projected leave outcomes."""
+
+    baseline: DashboardResult
+    projected: DashboardResult
+    missed_occurrences: list[MissedOccurrence] = Field(default_factory=list)
+    timeline: list[TimelinePoint] = Field(default_factory=list)
+    recovery_date: date | None = None
+    recovery_reason: str
+    warnings: list[str] = Field(default_factory=list)
+    traces: list[CalculationTrace] = Field(default_factory=list)
+
+
+class BestDayOption(StrictModel):
+    """One ranked candidate leave window."""
+
+    start: date
+    end: date
+    missed_periods: int = Field(ge=0)
+    limiting_buckets: list[str] = Field(default_factory=list)
+    status: Literal["compliant", "conditional", "below_minimum", "unknown"]
+    traces: list[CalculationTrace] = Field(default_factory=list)
+
+
+class BestDaysResult(StrictModel):
+    """Ranked date windows for optional best-days search."""
+
+    options: list[BestDayOption] = Field(default_factory=list)
+
+
+class CalendarOccurrence(StrictModel):
+    """A dated calendar event with a reason."""
+
+    occurrence_id: str
+    start: datetime
+    end: datetime
+    reason: str
+
+
+class CalendarResult(StrictModel):
+    """Optional calendar output and assumptions."""
+
+    occurrences: list[CalendarOccurrence] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)
+    assumptions: list[str] = Field(default_factory=list)
