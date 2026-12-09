@@ -1,6 +1,7 @@
 """Boundary and policy tests for dated classes and attendance records."""
 
 from datetime import date, time
+from fractions import Fraction
 
 import pytest
 
@@ -136,6 +137,30 @@ def test_schedule_accepts_a_single_day_window(
     assert expand_schedule(semester, timetable, rules, after, after) == ()
 
 
+def test_schedule_removes_cancelled_weekly_and_extra_sessions(
+    semester: Semester, timetable: Timetable, rules: RulePack
+) -> None:
+    schedule = expand_schedule(
+        semester,
+        timetable,
+        rules,
+        semester.start_date,
+        semester.end_date,
+        cancelled_occurrence_ids={"mon@2026-12-14", "makeup@2026-12-20"},
+    )
+    assert [item.occurrence_id for item in schedule] == ["mon@2026-12-21"]
+
+
+def test_exclusive_exam_cutoff_omits_classes_on_the_cutoff_day(
+    semester: Semester, timetable: Timetable, rules: RulePack
+) -> None:
+    rules = rules.model_copy(
+        update={"cutoff": rules.cutoff.model_copy(update={"inclusive": False})}
+    )
+    schedule = expand_schedule(semester, timetable, rules, semester.start_date, semester.end_date)
+    assert [item.occurrence_id for item in schedule] == ["mon@2026-12-14", "makeup@2026-12-20"]
+
+
 @pytest.fixture
 def snapshot() -> AttendanceSnapshot:
     return AttendanceSnapshot(
@@ -194,16 +219,53 @@ def test_od_and_unknown_records(rules: RulePack, snapshot: AttendanceSnapshot) -
     ]
     ledger = build_ledger(snapshot, records, schedule, rules, day)
     (bucket,) = ledger.buckets
-    assert (bucket.attended_periods, bucket.counted_periods, bucket.excluded_od_periods) == (
-        8,
-        13,
-        6,
-    )
+    assert bucket.attended_range == PeriodRange(minimum=8, maximum=13)
+    assert bucket.counted_range == PeriodRange(minimum=13, maximum=18)
+    assert bucket.excluded_od_periods == 6
     assert bucket.record_od_periods == 4
     assert ledger.approved_od_dates == {day}
     assert ledger.od_days_used == 2
     assert ledger.conditional_od_records == 1
     assert ledger.unknown_records == bucket.unknown_records == 1
+
+
+@pytest.mark.parametrize("status", ["unknown", "od"])
+def test_three_period_lab_with_unknown_attendance_or_disabled_od(
+    snapshot: AttendanceSnapshot, status: str
+) -> None:
+    rules = build_custom_rule_pack(
+        minimum_pct=75, scope="aggregate", lab_periods=3, od_enabled=False
+    )
+    snapshot = snapshot.model_copy(
+        update={"buckets": [AttendanceBucket(attended_periods=75, counted_periods=100)]}
+    )
+    day = date(2026, 12, 15)
+    occurrence = Occurrence("lab@2026-12-15", day, "lab", "lab", 3, "weekly")
+    record = AttendanceRecord.model_validate(
+        {
+            "occurrence_id": occurrence.occurrence_id,
+            "date": day,
+            "subject_id": "lab",
+            "status": status,
+            "approved": status == "od",
+        }
+    )
+    ledger = build_ledger(snapshot, [record], [occurrence], rules, day)
+    (bucket,) = ledger.buckets
+    assert bucket.worst_case_totals == (75, 103)
+    assert bucket.worst_case == Fraction(75, 103)
+    if status == "unknown":
+        assert ledger.quality == bucket.quality == "estimate"
+        assert bucket.attended_periods is bucket.counted_periods is None
+        assert bucket.attended_range == PeriodRange(minimum=75, maximum=78)
+        assert bucket.counted_range == PeriodRange(minimum=100, maximum=103)
+        assert ledger.warnings == ()
+    else:
+        assert ledger.quality == bucket.quality == "exact"
+        assert (bucket.attended_periods, bucket.counted_periods) == (75, 103)
+        assert ledger.warnings == ("OD is not recognised by this rule pack.",)
+        assert bucket.record_od_periods == ledger.conditional_od_records == 0
+        assert ledger.approved_od_dates == frozenset()
 
 
 @pytest.mark.parametrize(
@@ -284,6 +346,40 @@ def test_incomplete_subject_snapshot_does_not_supply_an_exact_aggregate(rules: R
     (bucket,) = build_ledger(snapshot, [], [], rules, day, subject_ids=["maths", "lab"]).buckets
     assert bucket.quality == "unknown"
     assert bucket.attended_periods is bucket.counted_periods is None
+
+
+def test_aggregate_of_subject_estimates_exposes_only_the_worst_case(rules: RulePack) -> None:
+    day = date(2026, 12, 15)
+    snapshot = AttendanceSnapshot(
+        as_of=day,
+        scope="per_subject",
+        quality="estimate",
+        source="synthetic",
+        buckets=[
+            AttendanceBucket(
+                subject_id="lab",
+                attended_range=PeriodRange(minimum=0, maximum=80),
+                counted_range=PeriodRange(minimum=0, maximum=100),
+            ),
+            AttendanceBucket(
+                subject_id="maths",
+                attended_range=PeriodRange(minimum=0, maximum=0),
+                counted_range=PeriodRange(minimum=30, maximum=30),
+            ),
+        ],
+    )
+    (aggregate,) = build_ledger(snapshot, [], [], rules, day).buckets
+    assert aggregate.quality == "estimate"
+    assert aggregate.worst_case_totals == (0, 130)
+    assert aggregate.worst_case == Fraction(0, 130)
+    assert aggregate.attended_range is aggregate.counted_range is None
+    assert aggregate.attended_periods is aggregate.counted_periods is None
+
+    per_subject = build_custom_rule_pack(minimum_pct=75, scope="per_subject", lab_periods=3)
+    lab, maths = build_ledger(snapshot, [], [], per_subject, day).buckets
+    assert [(bucket.attended_range, bucket.counted_range) for bucket in (lab, maths)] == [
+        (opening.attended_range, opening.counted_range) for opening in snapshot.buckets
+    ]
 
 
 def test_reject_evaluation_before_the_opening_snapshot(

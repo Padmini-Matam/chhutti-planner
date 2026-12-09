@@ -1,5 +1,6 @@
 """Expand a timetable into weighted classes on actual teaching dates."""
 
+from collections.abc import Set
 from dataclasses import dataclass
 from datetime import date, time
 from typing import Literal
@@ -21,9 +22,15 @@ class Occurrence:
 
 
 def expand_schedule(
-    semester: Semester, timetable: Timetable, rule_pack: RulePack, start: date, end: date
+    semester: Semester,
+    timetable: Timetable,
+    rule_pack: RulePack,
+    start: date,
+    end: date,
+    *,
+    cancelled_occurrence_ids: Set[str] = frozenset(),
 ) -> tuple[Occurrence, ...]:
-    """Return occurrences in date and start-time order within the inclusive window."""
+    """Return uncancelled occurrences in date and start-time order within the window."""
     if start > end:
         raise ValueError("schedule start must be on or before its end")
     if timetable.semester_id != semester.id:
@@ -64,4 +71,8 @@ def expand_schedule(
             classes.append((session.start_time, occurrence))
 
     classes.sort(key=lambda item: (item[1].date, item[0], item[1].occurrence_id))
-    return tuple(occurrence for _, occurrence in classes)
+    return tuple(
+        occurrence
+        for _, occurrence in classes
+        if occurrence.occurrence_id not in cancelled_occurrence_ids
+    )

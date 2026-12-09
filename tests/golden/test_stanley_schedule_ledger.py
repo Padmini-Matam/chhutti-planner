@@ -83,12 +83,18 @@ def test_stanley_holiday_cancellation_and_three_period_lab() -> None:
         buckets=[AttendanceBucket(attended_periods=60, counted_periods=80)],
     )
 
-    schedule = expand_schedule(semester, timetable, rules, semester.start_date, semester.end_date)
+    schedule = expand_schedule(
+        semester,
+        timetable,
+        rules,
+        semester.start_date,
+        semester.end_date,
+        cancelled_occurrence_ids={"maths-mon@2026-12-21"},
+    )
     assert [(item.occurrence_id, item.weight) for item in schedule] == [
         ("maths-mon@2026-12-14", 1),
         ("dbms-tue@2026-12-15", 3),
         ("maths-fri@2026-12-18", 1),
-        ("maths-mon@2026-12-21", 1),
         ("dbms-tue@2026-12-22", 3),
         ("maths-wed@2026-12-23", 1),
     ]

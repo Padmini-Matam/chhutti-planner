@@ -5,7 +5,7 @@ from datetime import date, time, timedelta
 from typing import NamedTuple
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from chhutti.engine.ledger import LedgerResult, build_ledger
@@ -79,8 +79,14 @@ def cases(draw: st.DrawFn) -> Case:
 @given(cases())
 def test_attended_total_is_between_zero_and_counted(case: Case) -> None:
     (bucket,) = case.ledger(case.records).buckets
-    assert bucket.attended_periods is not None and bucket.counted_periods is not None
-    assert 0 <= bucket.attended_periods <= bucket.counted_periods
+    if bucket.quality == "estimate":
+        attended, counted = bucket.attended_range, bucket.counted_range
+        assert attended is not None and counted is not None
+        assert 0 <= attended.minimum <= counted.minimum
+        assert 0 <= attended.maximum <= counted.maximum
+    else:
+        assert bucket.attended_periods is not None and bucket.counted_periods is not None
+        assert 0 <= bucket.attended_periods <= bucket.counted_periods
 
 
 @given(cases(), st.data())
@@ -139,14 +145,37 @@ def test_classes_after_cutoff_do_not_affect_totals(case: Case, days_late: int, w
 
 
 @given(cases(), st.data())
-def test_marking_cancelled_twice_matches_marking_once(case: Case, data: st.DataObject) -> None:
-    index = data.draw(st.integers(0, len(case.records) - 1))
+def test_cancelling_a_counted_class_removes_its_weight(case: Case, data: st.DataObject) -> None:
+    candidates = [
+        i for i, record in enumerate(case.records) if record.status in {"present", "absent"}
+    ]
+    assume(candidates)
+    index = data.draw(st.sampled_from(candidates))
     original = case.records[index]
-    current = {record.occurrence_id: record for record in case.records}
-    current[original.occurrence_id] = original.model_copy(update={"status": "cancelled"})
-    once = case.ledger(list(current.values()))
-    current[original.occurrence_id] = current[original.occurrence_id].model_copy(
-        update={"status": "cancelled"}
+    weight = case.schedule[index].weight
+    (opening,) = case.snapshot.buckets
+    assert opening.attended_periods is not None and opening.counted_periods is not None
+    expected_attended = opening.attended_periods + sum(
+        item.weight
+        for record, item in zip(case.records, case.schedule, strict=True)
+        if record.status == "present"
     )
-    assert case.ledger(list(current.values())) == once
-    assert once == case.ledger(case.records[:index] + case.records[index + 1 :])
+    expected_counted = opening.counted_periods + sum(
+        item.weight
+        for record, item in zip(case.records, case.schedule, strict=True)
+        if record.status != "cancelled" and not (record.status == "od" and record.approved)
+    )
+    (before,) = case.ledger(case.records).buckets
+    assert before.worst_case_totals == (expected_attended, expected_counted)
+
+    current = case.records.copy()
+    current[index] = original.model_copy(update={"status": "cancelled"})
+    once = case.ledger(current)
+    (after,) = once.buckets
+    assert after.worst_case_totals == (
+        expected_attended - (weight if original.status == "present" else 0),
+        expected_counted - weight,
+    )
+
+    current[index] = current[index].model_copy(update={"status": "cancelled"})
+    assert case.ledger(current) == once
