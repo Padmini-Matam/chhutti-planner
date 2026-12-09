@@ -30,6 +30,8 @@ class LedgerBucket:
     unknown_records: int
     unknown_periods: int = 0
     opening_worst_case: tuple[int, int] | None = None
+    unapproved_od_periods: int = 0
+    opening_best_case: tuple[int, int] | None = None
 
     @property
     def attended_periods(self) -> int | None:
@@ -103,6 +105,22 @@ class LedgerBucket:
         return Fraction(*totals)
 
     @property
+    def best_case_totals(self) -> tuple[int, int] | None:
+        """Return feasible totals for the highest attendance ratio of an estimate."""
+        if self.quality != "estimate" or self.opening is None:
+            return None
+        opening = self.opening_best_case or _best_opening_totals(self.opening)
+        if opening is None:
+            return None
+        attended = opening[0] + self.record_attended_periods + self.unknown_periods
+        counted = opening[1] + self.record_counted_periods + self.unknown_periods
+        worst = self.worst_case_totals
+        if counted == 0 and worst is not None and worst[1] > 0:
+            # A possible 0/0 is undefined. The best defined ratio here is zero.
+            return 0, 1
+        return attended, counted
+
+    @property
     def excluded_od_periods(self) -> int:
         """Return known OD exclusions from the opening bucket and later records."""
         opening_od = self.opening.excluded_od_periods if self.opening is not None else 0
@@ -120,6 +138,7 @@ class LedgerResult:
     approved_od_dates: frozenset[date]
     conditional_od_records: int
     warnings: tuple[str, ...] = ()
+    unapproved_od_dates: frozenset[date] = frozenset()
 
     @property
     def unknown_records(self) -> int:
@@ -141,19 +160,30 @@ class _RecordTotals:
     od: int = 0
     unknown: int = 0
     unknown_periods: int = 0
+    unapproved_od: int = 0
+
+
+def _best_opening_totals(bucket: AttendanceBucket) -> tuple[int, int] | None:
+    attended_range, counted_range = bucket.attended_range, bucket.counted_range
+    if attended_range is not None and counted_range is not None:
+        attended = min(attended_range.maximum, counted_range.maximum)
+        return attended, max(attended, counted_range.minimum)
+    if bucket.attended_periods is not None and bucket.counted_periods is not None:
+        return bucket.attended_periods, bucket.counted_periods
+    return None
 
 
 def _aggregate_opening(
     snapshot: AttendanceSnapshot, subject_ids: set[str]
-) -> tuple[AttendanceBucket, tuple[int, int] | None]:
+) -> tuple[AttendanceBucket, tuple[int, int] | None, tuple[int, int] | None]:
     if snapshot.scope == "aggregate":
-        return snapshot.buckets[0], None
+        return snapshot.buckets[0], None, None
 
     # Missing subject history also makes a whole-semester total incomplete.
     complete = subject_ids <= {bucket.subject_id for bucket in snapshot.buckets}
     buckets = snapshot.buckets
     opening = {"excluded_od_periods": sum(bucket.excluded_od_periods for bucket in buckets)}
-    worst_case = None
+    worst_case = best_case = None
     if complete and snapshot.quality == "exact":
         opening["attended_periods"] = sum(bucket.attended_periods or 0 for bucket in buckets)
         opening["counted_periods"] = sum(bucket.counted_periods or 0 for bucket in buckets)
@@ -162,7 +192,11 @@ def _aggregate_opening(
             sum(bucket.attended_range.minimum for bucket in buckets if bucket.attended_range),
             sum(bucket.counted_range.maximum for bucket in buckets if bucket.counted_range),
         )
-    return AttendanceBucket(**opening), worst_case
+        best_pairs = [
+            pair for bucket in buckets if (pair := _best_opening_totals(bucket)) is not None
+        ]
+        best_case = (sum(a for a, _ in best_pairs), sum(t for _, t in best_pairs))
+    return AttendanceBucket(**opening), worst_case, best_case
 
 
 def build_ledger(
@@ -195,9 +229,9 @@ def build_ledger(
     subjects.update(
         bucket.subject_id for bucket in snapshot.buckets if bucket.subject_id is not None
     )
-    opening_worst_case = None
+    opening_worst_case = opening_best_case = None
     if rule_pack.scope == "aggregate":
-        opening, opening_worst_case = _aggregate_opening(snapshot, subjects)
+        opening, opening_worst_case, opening_best_case = _aggregate_opening(snapshot, subjects)
         openings: dict[str | None, AttendanceBucket | None] = {None: opening}
     else:
         by_subject = {bucket.subject_id: bucket for bucket in snapshot.buckets}
@@ -206,6 +240,7 @@ def build_ledger(
     totals: defaultdict[str | None, _RecordTotals] = defaultdict(_RecordTotals)
     seen: set[str] = set()
     approved_od_dates: set[date] = set()
+    unapproved_od_dates: set[date] = set()
     conditional_od_records = 0
     warnings: set[str] = set()
     for record in records:
@@ -241,6 +276,8 @@ def build_ledger(
                     warnings.add("OD is not recognised by this rule pack.")
                 else:
                     conditional_od_records += 1
+                    bucket.unapproved_od += weight
+                    unapproved_od_dates.add(occurrence.date)
 
     buckets = []
     for subject_id, opening in openings.items():
@@ -267,7 +304,9 @@ def build_ledger(
                 total.od,
                 total.unknown,
                 total.unknown_periods,
-                opening_worst_case,
+                opening_worst_case=opening_worst_case,
+                unapproved_od_periods=total.unapproved_od,
+                opening_best_case=opening_best_case,
             )
         )
     quality = snapshot.quality
@@ -281,4 +320,5 @@ def build_ledger(
         frozenset(approved_od_dates),
         conditional_od_records,
         tuple(sorted(warnings)),
+        unapproved_od_dates=frozenset(unapproved_od_dates),
     )

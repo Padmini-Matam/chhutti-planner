@@ -1,6 +1,8 @@
 """Pure helpers for applying and constructing attendance rules."""
 
-from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal, localcontext
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Context, Decimal, localcontext
+from fractions import Fraction
+from math import ceil, floor
 from typing import Literal
 
 from chhutti.engine.models import RulePack
@@ -24,9 +26,28 @@ def threshold_for_kind(rule_pack: RulePack, kind: Literal["theory", "lab"]) -> D
 
 
 def round_for_eligibility(
-    percentage: Decimal, mode: Literal["exact", "floor", "ceil", "half_up"], digits: int
+    percentage: Decimal | Fraction, mode: Literal["exact", "floor", "ceil", "half_up"], digits: int
 ) -> Decimal:
-    """Apply the eligibility rule to a finite Decimal percentage."""
+    """Apply the eligibility rule, supporting ratios without intermediate rounding.
+
+    Exact-mode ratios are represented as Decimals for reporting. Compare the original
+    ratio when checking exact eligibility.
+    """
+    if isinstance(percentage, Fraction):
+        if mode == "exact":
+            return Context(prec=34).divide(Decimal(percentage.numerator), percentage.denominator)
+        scaled = percentage * 10**digits
+        if mode == "floor":
+            units = floor(scaled)
+        elif mode == "ceil":
+            units = ceil(scaled)
+        else:
+            units = floor(abs(scaled) + Fraction(1, 2))
+            if scaled < 0:
+                units = -units
+        sign, coefficient, _ = Decimal(units).as_tuple()
+        return Decimal((sign, coefficient, -digits))
+
     if mode == "exact":
         return percentage
 

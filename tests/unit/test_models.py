@@ -202,6 +202,29 @@ def test_overlapping_weekday_slots_rejected() -> None:
         Timetable(**data)
 
 
+@pytest.mark.parametrize("field", ["aggregate_pct", "theory_pct", "lab_pct", "minimum_pct"])
+def test_rule_pack_limits_threshold_precision(field: str) -> None:
+    data = rule_data()
+    if field == "minimum_pct":
+        data["condonation"] = {"enabled": True, field: "66.666"}
+        expected_path = rf"condonation\.{field}"
+    else:
+        data["thresholds"] = {"aggregate_pct": 75, field: "66.666"}
+        expected_path = rf"thresholds\.{field}"
+    with pytest.raises(ValidationError, match=expected_path) as error:
+        RulePack.model_validate(data)
+    assert error.value.errors()[0]["type"] == "decimal_max_places"
+
+
+def test_rule_pack_accepts_fractional_thresholds_with_supported_precision() -> None:
+    data = rule_data()
+    data["thresholds"] = {"aggregate_pct": "75.5"}
+    data["condonation"] = {"enabled": True, "minimum_pct": "66.66"}
+    pack = RulePack.model_validate(data)
+    assert pack.thresholds.aggregate_pct == Decimal("75.5")
+    assert pack.condonation.minimum_pct == Decimal("66.66")
+
+
 def test_per_subject_rule_requires_both_thresholds() -> None:
     """Require theory and lab thresholds for subject evaluation."""
     data = rule_data() | {"scope": "per_subject"}
