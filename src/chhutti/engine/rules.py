@@ -8,6 +8,11 @@ from chhutti.engine.models import RulePack
 _ROUNDING_MODES = {"floor": ROUND_FLOOR, "ceil": ROUND_CEILING, "half_up": ROUND_HALF_UP}
 
 
+def occurrence_weight(rule_pack: RulePack, periods: int) -> int:
+    """Weight a scheduled class using its own period count and the policy's counting mode."""
+    return periods if rule_pack.counting.mode == "periods" else 1
+
+
 def threshold_for_kind(rule_pack: RulePack, kind: Literal["theory", "lab"]) -> Decimal | None:
     """Return the kind's threshold, or None if aggregate scope has no such check.
 
