@@ -25,7 +25,7 @@ Nine Stanley College students across 1st–4th year and 6 branches. Interviews w
 ## Design changes for Chhutti
 
 - Let students start without exact attendance numbers: offer estimate mode and a ready message asking the class in-charge for the figure.
-- Support daily one-tap tracking from today forward.
+- Support daily one-tap tracking from today forward (moved to post-MVP in the plan: without a server it needs browser storage; see the persistence decision in 03_plan.md).
 - Make a shared class timetable a must-have; classes already share one timetable image.
 - Let a student mark a class as cancelled.
 - Show the condonation fee and Sunday make-up classes as the real cost of a risky leave plan.

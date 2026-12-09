@@ -211,7 +211,7 @@ Golden semesters use small, hand-calculated synthetic fixtures: Stanley with thr
 
 ## Build order: one item per GitHub issue
 
-All dates below are Dec 2026. Issue numbers are planning labels, not created GitHub issues. Must-haves take priority over optional rows.
+All dates below are Dec 2026. P1–P11 are GitHub issues #2–#12 (PR #1 took number 1). Must-haves take priority over optional rows.
 
 | Issue / date | Depends on | Model / effort | Acceptance criteria |
 | --- | --- | --- | --- |
