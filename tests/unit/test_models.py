@@ -227,6 +227,53 @@ def test_percentage_rejects_float_and_bool(value: float | bool) -> None:
         Thresholds.model_validate({"aggregate_pct": value})
 
 
+@pytest.mark.parametrize("field", ["digits", "display_digits"])
+@pytest.mark.parametrize("value", [-1, 9])
+def test_rounding_digits_must_be_between_zero_and_four(field: str, value: int) -> None:
+    data = rule_data()
+    data["rounding"] = {"eligibility": "exact", "digits": 0, "display_digits": 4, field: value}
+
+    with pytest.raises(ValidationError, match=rf"rounding\.{field}"):
+        RulePack.model_validate(data)
+
+
+@pytest.mark.parametrize("minimum", [75, 80])
+def test_condonation_must_start_below_normal_threshold(minimum: int) -> None:
+    data = rule_data()
+    data["condonation"] = {"enabled": True, "minimum_pct": minimum}
+
+    with pytest.raises(ValidationError, match="minimum_pct must be strictly below"):
+        RulePack.model_validate(data)
+
+
+@pytest.mark.parametrize("scope", ["aggregate", "per_subject"])
+def test_condonation_must_start_below_applicable_lab_threshold(scope: str) -> None:
+    data = rule_data()
+    data["scope"] = scope
+    data["thresholds"] = {"aggregate_pct": 80, "theory_pct": 80, "lab_pct": 75}
+    data["condonation"] = {"enabled": True, "minimum_pct": 75}
+
+    with pytest.raises(ValidationError, match="minimum_pct must be strictly below"):
+        RulePack.model_validate(data)
+
+
+def test_enabled_condonation_requires_a_minimum() -> None:
+    data = rule_data()
+    data["condonation"] = {"enabled": True}
+
+    with pytest.raises(ValidationError, match="enabled condonation requires minimum_pct"):
+        RulePack.model_validate(data)
+
+
+@pytest.mark.parametrize(("field", "value"), [("minimum_pct", 65), ("fee_inr", 2000)])
+def test_disabled_condonation_rejects_minimum_or_fee(field: str, value: int) -> None:
+    data = rule_data()
+    data["condonation"] = {"enabled": False, field: value}
+
+    with pytest.raises(ValidationError, match="disabled condonation requires null"):
+        RulePack.model_validate(data)
+
+
 def test_stanley_documented_rule_pack() -> None:
     """Validate the Stanley example from docs/03_plan.md as a YAML-style mapping."""
     data = {

@@ -66,15 +66,21 @@ def test_unverified_items_for_stanley() -> None:
         "Rule pack status is draft.",
         "Eligibility rounding is unconfirmed.",
         "The OD cap basis is unconfirmed.",
+        *(f"Assumption: {assumption}" for assumption in pack.assumptions),
+        f"Source interview: {pack.sources[1].note}",
     ]
 
 
-def test_unverified_items_include_illustrative_status_and_source_assumption() -> None:
+def test_unverified_items_for_per_subject_example() -> None:
     pack = load_rule_pack(PACK_DIR / "per-subject-example.yaml")
-    items = unverified_items(pack)
 
-    assert "Rule pack status is illustrative." in items
-    assert f"Source assumption: {pack.sources[0].note}" in items
+    assert unverified_items(pack) == [
+        "Rule pack status is illustrative.",
+        "Eligibility rounding is unconfirmed.",
+        "The OD cap basis is unconfirmed.",
+        *(f"Assumption: {assumption}" for assumption in pack.assumptions),
+        f"Source assumption: {pack.sources[0].note}",
+    ]
 
 
 def test_custom_aggregate_pack() -> None:

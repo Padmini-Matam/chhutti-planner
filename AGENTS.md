@@ -43,7 +43,7 @@ ruff format .
 
 - Never put real student data anywhere in the repository; use synthetic test fixtures.
 - Do not store or log student data. Do not add analytics.
-- Load YAML with `yaml.safe_load` only.
+- Load YAML only with `yaml.SafeLoader` or the project's strict subclass of it; never the full Loader.
 
 ## Coding conventions
 

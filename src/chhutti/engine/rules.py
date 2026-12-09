@@ -41,10 +41,11 @@ def unverified_items(rule_pack: RulePack) -> list[str]:
         items.append("Eligibility rounding is unconfirmed.")
     if not rule_pack.od.cap_basis_confirmed:
         items.append("The OD cap basis is unconfirmed.")
+    items.extend(f"Assumption: {assumption}" for assumption in rule_pack.assumptions)
     items.extend(
-        f"Source assumption: {source.note}"
+        f"Source {source.kind}: {source.note}"
         for source in rule_pack.sources
-        if source.kind == "assumption"
+        if source.kind != "official"
     )
     return items
 

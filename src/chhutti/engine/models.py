@@ -145,8 +145,8 @@ class RoundingRules(StrictModel):
     """Eligibility and display rounding settings."""
 
     eligibility: Literal["exact", "floor", "ceil", "half_up"]
-    digits: int = Field(ge=0)
-    display_digits: int = Field(ge=0)
+    digits: int = Field(ge=0, le=4)
+    display_digits: int = Field(ge=0, le=4)
     confirmed: bool = False
 
 
@@ -199,15 +199,28 @@ class RulePack(StrictModel):
 
     @model_validator(mode="after")
     def check_scope(self) -> "RulePack":
-        """Require the thresholds needed for the selected scope."""
+        """Validate the thresholds and condonation policy for the selected scope."""
         if self.scope == "aggregate" and self.thresholds.aggregate_pct is None:
             raise ValueError("aggregate scope requires aggregate_pct")
         if self.scope == "per_subject" and (
             self.thresholds.theory_pct is None or self.thresholds.lab_pct is None
         ):
             raise ValueError("per-subject scope requires theory_pct and lab_pct")
-        if self.condonation.enabled and self.condonation.minimum_pct is None:
+        minimum = self.condonation.minimum_pct
+        if not self.condonation.enabled:
+            if minimum is not None or self.condonation.fee_inr is not None:
+                raise ValueError("disabled condonation requires null minimum_pct and fee_inr")
+            return self
+
+        if minimum is None:
             raise ValueError("enabled condonation requires minimum_pct")
+        thresholds = [self.thresholds.theory_pct, self.thresholds.lab_pct]
+        if self.scope == "aggregate":
+            thresholds.append(self.thresholds.aggregate_pct)
+        if any(threshold is not None and minimum >= threshold for threshold in thresholds):
+            raise ValueError(
+                "condonation minimum_pct must be strictly below every normal threshold"
+            )
         return self
 
 

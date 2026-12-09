@@ -36,19 +36,61 @@ def test_unknown_nested_key_names_the_field() -> None:
         load_rule_pack(BytesIO(contents))
 
 
+@pytest.mark.parametrize(
+    ("original", "duplicate", "key"),
+    [
+        (b"aggregate_pct: 75", b"aggregate_pct: 75\n  aggregate_pct: 65", "aggregate_pct"),
+        (b"kind: interview", b"kind: interview\n    kind: official", "kind"),
+        (b"schema_version: 1", b"schema_version: 1\nschema_version: 2", "schema_version"),
+        (b"aggregate_pct: 75", b"<<: {aggregate_pct: 75, aggregate_pct: 65}", "aggregate_pct"),
+    ],
+)
+def test_duplicate_mapping_key_names_the_key(original: bytes, duplicate: bytes, key: str) -> None:
+    contents = (PACK_DIR / "stanley-ou-2023.yaml").read_bytes().replace(original, duplicate)
+
+    with pytest.raises(ValueError, match=rf"found duplicate key '{key}'"):
+        load_rule_pack(BytesIO(contents))
+
+
+def test_explicit_key_can_override_a_merged_default() -> None:
+    contents = (PACK_DIR / "stanley-ou-2023.yaml").read_bytes()
+    contents = contents.replace(
+        b"aggregate_pct: 75", b"<<: {aggregate_pct: 65}\n  aggregate_pct: 75"
+    )
+
+    assert load_rule_pack(BytesIO(contents)).thresholds.aggregate_pct == Decimal("75")
+
+
 def test_python_object_tag_is_rejected() -> None:
     with pytest.raises(ValueError, match="Invalid rule pack YAML.*constructor"):
         load_rule_pack(BytesIO(b"!!python/object:builtins.object {}"))
 
 
-def test_yaml_float_is_converted_to_decimal() -> None:
+@pytest.mark.parametrize(
+    ("scalar", "expected"),
+    [
+        (b"72.5", "72.5"),
+        (b"74.999999999999999", "74.999999999999999"),
+        (b"1:14.999999999999999", "74.999999999999999"),
+    ],
+)
+def test_yaml_float_is_converted_to_exact_decimal(scalar: bytes, expected: str) -> None:
     contents = (PACK_DIR / "stanley-ou-2023.yaml").read_bytes()
-    contents = contents.replace(b"aggregate_pct: 75", b"aggregate_pct: 72.5")
+    contents = contents.replace(b"aggregate_pct: 75", b"aggregate_pct: " + scalar)
 
     threshold = load_rule_pack(BytesIO(contents)).thresholds.aggregate_pct
 
     assert isinstance(threshold, Decimal)
-    assert threshold == Decimal("72.5")
+    assert threshold == Decimal(expected)
+
+
+@pytest.mark.parametrize("scalar", [b".nan", b".inf", b"-.inf"])
+def test_nonfinite_yaml_float_is_rejected(scalar: bytes) -> None:
+    contents = (PACK_DIR / "stanley-ou-2023.yaml").read_bytes()
+    contents = contents.replace(b"aggregate_pct: 75", b"aggregate_pct: " + scalar)
+
+    with pytest.raises(ValueError, match="Invalid rule pack YAML: expected a finite decimal"):
+        load_rule_pack(BytesIO(contents))
 
 
 def test_file_size_limit(tmp_path: Path) -> None:
