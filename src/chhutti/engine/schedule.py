@@ -1,0 +1,78 @@
+"""Expand a timetable into weighted classes on actual teaching dates."""
+
+from collections.abc import Set
+from dataclasses import dataclass
+from datetime import date, time
+from typing import Literal
+
+from chhutti.engine.models import RulePack, Semester, Timetable
+from chhutti.engine.rules import occurrence_weight
+
+
+@dataclass(frozen=True)
+class Occurrence:
+    """A dated class with its attendance weight and timetable source."""
+
+    occurrence_id: str
+    date: date
+    subject_id: str
+    kind: Literal["theory", "lab"]
+    weight: int
+    source: Literal["weekly", "extra"]
+
+
+def expand_schedule(
+    semester: Semester,
+    timetable: Timetable,
+    rule_pack: RulePack,
+    start: date,
+    end: date,
+    *,
+    cancelled_occurrence_ids: Set[str] = frozenset(),
+) -> tuple[Occurrence, ...]:
+    """Return uncancelled occurrences in date and start-time order within the window."""
+    if start > end:
+        raise ValueError("schedule start must be on or before its end")
+    if timetable.semester_id != semester.id:
+        raise ValueError("timetable belongs to a different semester")
+
+    first = max(start, semester.start_date)
+    cutoff = semester.exam_cutoff_date.toordinal() - int(not rule_pack.cutoff.inclusive)
+    last = min(end.toordinal(), cutoff)
+    kinds = {subject.id: subject.kind for subject in timetable.subjects}
+    holidays = set(semester.holidays)
+    classes: list[tuple[time, Occurrence]] = []
+
+    for slot in timetable.slots:
+        offset = (slot.weekday - first.weekday()) % 7
+        for ordinal in range(first.toordinal() + offset, last + 1, 7):
+            day = date.fromordinal(ordinal)
+            if day not in holidays:
+                occurrence = Occurrence(
+                    f"{slot.id}@{day}",
+                    day,
+                    slot.subject_id,
+                    kinds[slot.subject_id],
+                    occurrence_weight(rule_pack, slot.periods),
+                    "weekly",
+                )
+                classes.append((slot.start_time, occurrence))
+
+    for session in timetable.extra_sessions:
+        if first <= session.date and session.date.toordinal() <= last:
+            occurrence = Occurrence(
+                f"{session.id}@{session.date}",
+                session.date,
+                session.subject_id,
+                kinds[session.subject_id],
+                occurrence_weight(rule_pack, session.periods),
+                "extra",
+            )
+            classes.append((session.start_time, occurrence))
+
+    classes.sort(key=lambda item: (item[1].date, item[0], item[1].occurrence_id))
+    return tuple(
+        occurrence
+        for _, occurrence in classes
+        if occurrence.occurrence_id not in cancelled_occurrence_ids
+    )
