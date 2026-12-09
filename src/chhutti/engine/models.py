@@ -186,7 +186,7 @@ class RulePack(StrictModel):
     id: str
     version: int = Field(ge=1)
     label: str
-    status: Literal["draft", "illustrative", "verified"]
+    status: Literal["draft", "illustrative", "verified", "custom"]
     sources: list[RuleSource]
     scope: Literal["aggregate", "per_subject"]
     thresholds: Thresholds

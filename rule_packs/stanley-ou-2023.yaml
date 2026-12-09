@@ -1,0 +1,45 @@
+schema_version: 1
+id: stanley-ou-2023
+version: 1
+label: Stanley College (Autonomous, OU), 2023–24
+status: draft
+sources:
+  - kind: official
+    url: https://www.stanley.edu.in/_files/ugd/d15c6e_70850352057e42f1b20071753139de4f.pdf
+    note: Recorded in Understand; this preset uses the 2023–24 regulations.
+  - kind: interview
+    note: 2026 graduate reports a lab counts as three periods.
+scope: aggregate
+thresholds:
+  aggregate_pct: 75
+  theory_pct: null
+  lab_pct: null
+counting:
+  mode: periods
+  default_theory_periods: 1
+  default_lab_periods: 3
+rounding:
+  eligibility: exact
+  digits: 0
+  display_digits: 2
+  confirmed: false
+condonation:
+  enabled: true
+  minimum_pct: 65
+  grounds: [medical]
+  fee_inr: 2000
+  requires_approval: true
+  requires_certificate: true
+od:
+  enabled: true
+  treatment: exclude_denominator
+  requires_prior_approval: true
+  max_weeks_per_semester: 4
+  cap_basis: calendar_days
+  cap_basis_confirmed: false
+cutoff:
+  source: semester.exam_cutoff_date
+  inclusive: true
+assumptions:
+  - Exact comparison until rounding is confirmed.
+  - Four weeks provisionally means 28 distinct calendar days; confirm before OD advice.
