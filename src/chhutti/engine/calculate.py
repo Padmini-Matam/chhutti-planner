@@ -1,0 +1,546 @@
+"""Evaluate attendance ledgers against an explicit rule pack and teaching schedule."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+from decimal import Context, Decimal
+from fractions import Fraction
+
+from chhutti.engine.ledger import LedgerBucket, LedgerResult
+from chhutti.engine.models import BucketResult, CalculationTrace, DashboardResult, RulePack, Subject
+from chhutti.engine.rules import round_for_eligibility, threshold_for_kind
+from chhutti.engine.schedule import Occurrence
+
+
+@dataclass(frozen=True)
+class _ODPolicy:
+    use_approved: bool = True
+    possible_approved: bool = False
+    possible_unapproved: bool = False
+    warnings: tuple[str, ...] = ()
+
+
+def _od_policy(ledger: LedgerResult, rules: RulePack, teaching_day_cap: int | None) -> _ODPolicy:
+    approved, unapproved = ledger.approved_od_dates, ledger.unapproved_od_dates
+    if not rules.od.enabled or not (approved or unapproved):
+        return _ODPolicy()
+
+    warnings = []
+    if unapproved:
+        warnings.append("Unapproved OD is counted as absence pending approval.")
+    weeks = rules.od.max_weeks_per_semester
+    if weeks is None:
+        return _ODPolicy(possible_unapproved=True, warnings=tuple(warnings))
+
+    cap = 0 if weeks == 0 else None
+    if cap is None and rules.od.cap_basis_confirmed:
+        cap = weeks * 7 if rules.od.cap_basis == "calendar_days" else teaching_day_cap
+    opening_days = ledger.opening_od_days_used
+    # Even without complete opening history, the current dates alone can exceed a known cap.
+    if cap is not None and (opening_days or 0) + len(approved) > cap:
+        warnings.append("Current approved OD dates exceed the semester cap. Their periods count.")
+        return _ODPolicy(use_approved=False, warnings=tuple(warnings))
+
+    pending_fits = cap is None or (opening_days or 0) + len(approved | unapproved) <= cap
+    if unapproved and not pending_fits:
+        warnings.append("The full set of current OD dates would exceed the semester cap.")
+    if cap is None or opening_days is None:
+        warnings.append("Current OD exclusions depend on confirming the cap or prior OD usage.")
+        return _ODPolicy(False, True, pending_fits, tuple(warnings))
+    return _ODPolicy(possible_unapproved=pending_fits, warnings=tuple(warnings))
+
+
+def _comparison_pct(raw: Fraction, rules: RulePack) -> Fraction | Decimal:
+    rounding = rules.rounding
+    if rounding.eligibility == "exact":
+        return raw
+    return round_for_eligibility(raw, rounding.eligibility, rounding.digits)
+
+
+def _passes(attended: int, counted: int, threshold: Decimal, rules: RulePack) -> bool:
+    return counted > 0 and _comparison_pct(Fraction(100 * attended, counted), rules) >= threshold
+
+
+def _finite_decimal(value: Fraction) -> Decimal:
+    # A terminating ratio needs at most this many decimal places after scaling away
+    # the denominator's factors of 2 and 5.
+    numerator = Decimal(value.numerator)
+    precision = len(numerator.as_tuple().digits) + value.denominator.bit_length()
+    return Context(prec=precision).divide(numerator, value.denominator)
+
+
+@dataclass(frozen=True)
+class _Capacity:
+    margin: Decimal | None = None
+    class_margin: Decimal | None = None
+    periods: int | None = None
+    classes: int | None = None
+
+
+def _capacity(totals: tuple[int, int] | None, threshold: Decimal, weight: int | None) -> _Capacity:
+    if totals is None or totals[1] == 0:
+        return _Capacity()
+    attended, counted = totals
+    p = Fraction(threshold) / 100
+    margin = attended - p * counted
+    class_margin = None if weight is None else round_for_eligibility(margin / weight, "exact", 0)
+    if p == 0:
+        return _Capacity(_finite_decimal(margin), class_margin)
+    remaining = max(Fraction(0), attended / p - counted)
+    return _Capacity(
+        _finite_decimal(margin),
+        class_margin,
+        remaining // 1,
+        None if weight is None else remaining // weight,
+    )
+
+
+@dataclass(frozen=True)
+class _TraceSource:
+    source: str
+    assumptions: tuple[str, ...] = ()
+
+    def trace(
+        self,
+        metric: str,
+        value: Decimal | int | None,
+        formula: str,
+        units: str,
+        rule_path: str,
+        inputs: dict[str, object],
+    ) -> CalculationTrace:
+        return CalculationTrace(
+            metric=metric,
+            formula=formula,
+            inputs=inputs,
+            units=units,
+            rule_path=rule_path,
+            source=self.source,
+            assumptions=list(self.assumptions),
+            value=value,
+        )
+
+
+def _capacity_traces(
+    source: _TraceSource,
+    capacity: _Capacity,
+    threshold: Decimal,
+    threshold_path: str,
+    inputs: dict[str, object],
+    *,
+    buffered: bool = False,
+) -> list[CalculationTrace]:
+    prefix = "buffer_" if buffered else ""
+    inputs = {**inputs, "threshold_pct": threshold}
+    metrics = [
+        ("margin_periods", capacity.margin, "A - (threshold_pct / 100) * T", "weighted periods"),
+        (
+            "safe_skip_periods",
+            capacity.periods,
+            "max(0, floor(A / p - T)), p > 0",
+            "weighted periods",
+        ),
+    ]
+    if inputs["w"] is not None:
+        metrics.extend(
+            [
+                ("margin_classes", capacity.class_margin, "(A - p*T) / w", "class equivalents"),
+                (
+                    "safe_skip_classes",
+                    capacity.classes,
+                    "max(0, floor((A / p - T) / w)), p > 0",
+                    "classes",
+                ),
+            ]
+        )
+    inputs["p"] = _finite_decimal(Fraction(threshold) / 100)
+    return [
+        source.trace(prefix + name, value, formula, units, threshold_path, inputs.copy())
+        for name, value, formula, units in metrics
+    ]
+
+
+def _calculate_bucket(
+    bucket: LedgerBucket,
+    rules: RulePack,
+    subject: Subject | None,
+    buffer: Decimal,
+    weight: int | None,
+    label: str | None,
+    od: _ODPolicy,
+    warnings: list[str],
+) -> BucketResult:
+    bucket_id = "aggregate" if subject is None else subject.id
+    threshold_path = (
+        "thresholds.aggregate_pct" if subject is None else f"thresholds.{subject.kind}_pct"
+    )
+    threshold = (
+        rules.thresholds.aggregate_pct
+        if subject is None
+        else threshold_for_kind(rules, subject.kind)
+    )
+    if threshold is None:
+        raise ValueError(f"missing attendance rule: {threshold_path}")
+    buffer_threshold = _finite_decimal(min(Fraction(100), Fraction(threshold) + Fraction(buffer)))
+
+    ledger_totals = bucket.worst_case_totals
+    restored = 0 if od.use_approved else bucket.record_od_periods
+    totals = (ledger_totals[0], ledger_totals[1] + restored) if ledger_totals is not None else None
+    attended, counted = totals if totals is not None else (None, None)
+    estimated = bucket.quality == "estimate"
+    assumptions = list(rules.assumptions)
+    if estimated:
+        assumptions.append("Uses the ledger's worst feasible attendance totals.")
+        warnings.append(f"{bucket_id}: attendance results are estimates.")
+    if restored:
+        assumptions.append(
+            "Counts recorded approved OD whose exclusion could not be verified within the cap."
+        )
+    if bucket.unapproved_od_periods:
+        assumptions.append("Counts unapproved OD as absence.")
+    source = _TraceSource(f"{rules.id} v{rules.version} and attendance ledger", tuple(assumptions))
+    raw = Fraction(100 * attended, counted) if attended is not None and counted else None
+    eligibility = _comparison_pct(raw, rules) if raw is not None else None
+    raw_pct = round_for_eligibility(raw, "exact", 0) if raw is not None else None
+    eligibility_pct = raw_pct if isinstance(eligibility, Fraction) else eligibility
+    display_digits = rules.rounding.display_digits
+    display_pct = round_for_eligibility(raw, "half_up", display_digits) if raw is not None else None
+    passes = eligibility is not None and eligibility >= threshold
+    minimum = rules.condonation.minimum_pct
+    in_band = (
+        rules.condonation.enabled
+        and minimum is not None
+        and eligibility is not None
+        and minimum <= eligibility < threshold
+    )
+    possible_od = (restored if od.possible_approved else 0) + (
+        bucket.unapproved_od_periods if od.possible_unapproved else 0
+    )
+    depends_on_od = (
+        not passes
+        and attended is not None
+        and counted is not None
+        and possible_od > 0
+        and _passes(attended, counted - possible_od, threshold, rules)
+    )
+    if raw is None:
+        status = "unknown"
+    elif in_band or depends_on_od or (passes and estimated):
+        status = "conditional"
+    else:
+        status = "compliant" if passes else "below_minimum"
+
+    if raw is not None and not passes:
+        warnings.append(f"{bucket_id}: attendance is below the normal threshold.")
+    if eligibility is not None and eligibility < buffer_threshold:
+        warnings.append(f"{bucket_id}: attendance is below the safety-buffer threshold.")
+    if in_band:
+        warnings.append(f"{bucket_id}: condonation is subject to the rule pack's conditions.")
+    if depends_on_od:
+        warnings.append(f"{bucket_id}: reaching the normal threshold depends on OD exclusions.")
+
+    normal = _capacity(totals, threshold, weight)
+    buffered = _capacity(totals, buffer_threshold, weight)
+    counts: dict[str, object] = {"A": attended, "T": counted}
+    units = "weighted periods"
+    ratio_formula = "100 * A / T, T > 0"
+    rounding = rules.rounding
+    traces = [
+        source.trace(
+            "A", attended, "Ledger attended total", units, "counting.mode", {"ledger_A": attended}
+        ),
+        source.trace(
+            "T",
+            counted,
+            "Ledger counted total + restored OD",
+            units,
+            "od.treatment",
+            {
+                "ledger_T": ledger_totals[1] if ledger_totals is not None else None,
+                "restored_od_periods": restored,
+                "excluded_od_periods": bucket.excluded_od_periods - restored,
+            },
+        ),
+        source.trace("raw_pct", raw_pct, ratio_formula, "percent", "counting.mode", counts.copy()),
+        source.trace(
+            "eligibility_pct",
+            eligibility_pct,
+            f"Apply {rounding.eligibility} to {ratio_formula}",
+            "percent",
+            "rounding.eligibility",
+            {**counts, "digits": rounding.digits},
+        ),
+        source.trace(
+            "display_pct",
+            display_pct,
+            f"Apply half_up to {ratio_formula}",
+            "percent",
+            "rounding.display_digits",
+            {**counts, "digits": display_digits},
+        ),
+        source.trace(
+            "threshold_pct",
+            threshold,
+            "Configured normal minimum",
+            "percent",
+            threshold_path,
+            {"configured_minimum_pct": threshold},
+        ),
+        source.trace(
+            "buffer_threshold_pct",
+            buffer_threshold,
+            "min(100, threshold_pct + safety_buffer_pp)",
+            "percent",
+            threshold_path,
+            {"threshold_pct": threshold, "safety_buffer_pp": buffer},
+        ),
+    ]
+    if weight is not None:
+        traces.append(
+            source.trace(
+                "class_weight",
+                weight,
+                "Selected class weight",
+                units,
+                "counting.mode",
+                {"class_label": label, "w": weight},
+            )
+        )
+    capacity_inputs = {**counts, "w": weight, "class_label": label}
+    traces.extend(_capacity_traces(source, normal, threshold, threshold_path, capacity_inputs))
+    traces.extend(
+        _capacity_traces(
+            source, buffered, buffer_threshold, threshold_path, capacity_inputs, buffered=True
+        )
+    )
+    fee = rules.condonation.fee_inr if in_band else None
+    if fee is not None:
+        traces.append(
+            source.trace(
+                "conditional_fee_inr",
+                fee,
+                "Configured fee within the condonation band",
+                "INR",
+                "condonation.fee_inr",
+                {
+                    **counts,
+                    "minimum_pct": minimum,
+                    "threshold_pct": threshold,
+                    "eligibility_pct": eligibility_pct,
+                    "configured_fee_inr": fee,
+                },
+            )
+        )
+    return BucketResult(
+        bucket_id=bucket_id,
+        A=attended,
+        T=counted,
+        raw_pct=raw_pct,
+        eligibility_pct=eligibility_pct,
+        display_pct=display_pct,
+        threshold_pct=threshold,
+        margin_periods=normal.margin,
+        class_weight=weight,
+        class_label=label,
+        margin_classes=normal.class_margin,
+        safe_skip_periods=normal.periods,
+        safe_skip_classes=normal.classes,
+        next_class_skip_count=None,
+        buffer_threshold_pct=buffer_threshold,
+        buffer_margin_periods=buffered.margin,
+        buffer_margin_classes=buffered.class_margin,
+        buffer_safe_skip_periods=buffered.periods,
+        buffer_safe_skip_classes=buffered.classes,
+        in_condonation_band=in_band,
+        conditional_fee_inr=fee,
+        quality=bucket.quality,
+        status=status,
+        traces=traces,
+    )
+
+
+def _prefix_count(
+    buckets: Sequence[BucketResult],
+    upcoming: Sequence[Occurrence],
+    rules: RulePack,
+    *,
+    buffered: bool,
+) -> int | None:
+    totals: dict[str, tuple[int, int, Decimal]] = {}
+    for bucket in buckets:
+        threshold = bucket.buffer_threshold_pct if buffered else bucket.threshold_pct
+        if bucket.A is not None and bucket.T and threshold is not None:
+            if not _passes(bucket.A, bucket.T, threshold, rules):
+                return 0
+            totals[bucket.bucket_id] = (bucket.A, bucket.T, threshold)
+    if not totals or len(totals) != len(buckets):
+        return None
+    for index, occurrence in enumerate(upcoming):
+        key = buckets[0].bucket_id if rules.scope == "aggregate" else occurrence.subject_id
+        a, t, threshold = totals[key]
+        t += occurrence.weight
+        if not _passes(a, t, threshold, rules):
+            return index
+        totals[key] = (a, t, threshold)
+    return len(upcoming)
+
+
+def _prefix_traces(
+    buckets: Sequence[BucketResult], upcoming: Sequence[Occurrence], rules: RulePack
+) -> tuple[CalculationTrace, CalculationTrace]:
+    source = _TraceSource(
+        f"{rules.id} v{rules.version}, attendance ledger and upcoming schedule",
+        (
+            "All occurrences in the prefix are missed and add only to counted periods.",
+            "Uses the same conservative totals as the attendance results.",
+        ),
+    )
+    traces = []
+    for buffered in (False, True):
+        trace = source.trace(
+            "buffer_next_class_skip_count" if buffered else "next_class_skip_count",
+            _prefix_count(buckets, upcoming, rules, buffered=buffered),
+            "Longest consecutive prefix whose additional absences pass every enforced bucket",
+            "classes",
+            "rounding.eligibility and cutoff.inclusive",
+            {
+                "buckets": {
+                    b.bucket_id: {
+                        "A": b.A,
+                        "T": b.T,
+                        "threshold_pct": b.buffer_threshold_pct if buffered else b.threshold_pct,
+                    }
+                    for b in buckets
+                },
+                "rounding": rules.rounding.eligibility,
+                "digits": rules.rounding.digits,
+                "upcoming": [(o.occurrence_id, o.subject_id, o.weight) for o in upcoming],
+            },
+        )
+        traces.append(trace)
+    return traces[0], traces[1]
+
+
+def calculate_dashboard(
+    ledger: LedgerResult,
+    rule_pack: RulePack,
+    *,
+    subjects: Sequence[Subject] = (),
+    safety_buffer_pp: Decimal | int = 2,
+    class_weight: int | None = None,
+    class_label: str | None = None,
+    upcoming_occurrences: Sequence[Occurrence] | None = None,
+    exam_cutoff_date: date | None = None,
+    od_cap_teaching_days: int | None = None,
+) -> DashboardResult:
+    """Calculate current attendance and skip capacity from a dated ledger.
+
+    Supply all timetable subjects for per-subject rules. Pass upcoming occurrences
+    in schedule order from the expanded, cutoff-bounded schedule. An explicit cutoff
+    can also bound the input here. A teaching-day OD cap, when supplied, must be the
+    confirmed semester allowance in distinct teaching days.
+
+    Period and identical-class capacity use the exact threshold. Scheduled capacity
+    uses eligibility rounding and the actual sequence of class weights.
+    """
+    if isinstance(safety_buffer_pp, bool) or not isinstance(safety_buffer_pp, (Decimal, int)):
+        raise ValueError("safety buffer must be a Decimal or integer")
+    buffer = Decimal(safety_buffer_pp)
+    if not buffer.is_finite() or not 0 <= buffer <= 100:
+        raise ValueError("safety buffer must be between 0 and 100 percentage points")
+    if class_weight is not None and (type(class_weight) is not int or class_weight <= 0):
+        raise ValueError("class weight must be a positive integer")
+    if od_cap_teaching_days is not None and (
+        type(od_cap_teaching_days) is not int or od_cap_teaching_days < 0
+    ):
+        raise ValueError("the teaching-day OD cap must be a nonnegative integer")
+    label = (class_label or "class") if class_weight is not None else None
+
+    ledger_buckets = {bucket.subject_id: bucket for bucket in ledger.buckets}
+    if len(ledger_buckets) != len(ledger.buckets):
+        raise ValueError("duplicate ledger bucket IDs")
+    if rule_pack.scope == "aggregate":
+        if set(ledger_buckets) != {None}:
+            raise ValueError("aggregate attendance requires one aggregate ledger bucket")
+        enforced = [(None, ledger_buckets[None])]
+    else:
+        by_id = {subject.id: subject for subject in subjects}
+        if len(by_id) != len(subjects) or not ledger_buckets.keys() <= by_id.keys():
+            raise ValueError(
+                "per-subject attendance requires distinct, known subjects for the ledger"
+            )
+        enforced = [
+            (
+                subject,
+                ledger_buckets.get(subject.id)
+                or LedgerBucket(subject.id, "unknown", None, 0, 0, 0, 0),
+            )
+            for subject in subjects
+        ]
+
+    od = _od_policy(ledger, rule_pack, od_cap_teaching_days)
+    warnings = [*ledger.warnings, *od.warnings]
+    buckets = [
+        _calculate_bucket(bucket, rule_pack, subject, buffer, class_weight, label, od, warnings)
+        for subject, bucket in enforced
+    ]
+    statuses = {bucket.status for bucket in buckets}
+    overall = next(
+        (
+            status
+            for status in ("below_minimum", "unknown", "conditional", "compliant")
+            if status in statuses
+        ),
+        "unknown",
+    )
+    traces: list[CalculationTrace] = []
+    fees = [
+        trace
+        for bucket in buckets
+        for trace in bucket.traces
+        if trace.metric == "conditional_fee_inr"
+    ]
+    fee = rule_pack.condonation.fee_inr if fees and overall == "conditional" else None
+    if fee is not None:
+        traces.append(fees[0])
+    next_skip = buffer_next_skip = None
+    if upcoming_occurrences is not None:
+        upcoming = [
+            o
+            for o in upcoming_occurrences
+            if o.date > ledger.evaluated_at
+            and (
+                exam_cutoff_date is None
+                or o.date < exam_cutoff_date
+                or (rule_pack.cutoff.inclusive and o.date == exam_cutoff_date)
+            )
+        ]
+        if len({o.occurrence_id for o in upcoming}) != len(upcoming) or any(
+            o.weight <= 0 for o in upcoming
+        ):
+            raise ValueError("upcoming occurrences must have distinct IDs and positive weights")
+        if rule_pack.scope == "per_subject" and {o.subject_id for o in upcoming} - by_id.keys():
+            raise ValueError("upcoming occurrence references an unknown subject")
+        for bucket in buckets:
+            relevant = (
+                upcoming
+                if rule_pack.scope == "aggregate"
+                else [o for o in upcoming if o.subject_id == bucket.bucket_id]
+            )
+            normal, buffered = _prefix_traces([bucket], relevant, rule_pack)
+            bucket.next_class_skip_count = normal.value
+            bucket.buffer_next_class_skip_count = buffered.value
+            bucket.traces.extend([normal, buffered])
+        normal, buffered = _prefix_traces(buckets, upcoming, rule_pack)
+        traces.extend([normal, buffered])
+        next_skip, buffer_next_skip = normal.value, buffered.value
+    return DashboardResult(
+        evaluated_at=ledger.evaluated_at,
+        buckets=buckets,
+        overall_status=overall,
+        warnings=warnings,
+        conditional_fee_inr=fee,
+        next_class_skip_count=next_skip,
+        buffer_next_class_skip_count=buffer_next_skip,
+        traces=traces,
+    )

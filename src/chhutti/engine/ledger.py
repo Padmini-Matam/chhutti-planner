@@ -30,6 +30,7 @@ class LedgerBucket:
     unknown_records: int
     unknown_periods: int = 0
     opening_worst_case: tuple[int, int] | None = None
+    unapproved_od_periods: int = 0
 
     @property
     def attended_periods(self) -> int | None:
@@ -120,6 +121,7 @@ class LedgerResult:
     approved_od_dates: frozenset[date]
     conditional_od_records: int
     warnings: tuple[str, ...] = ()
+    unapproved_od_dates: frozenset[date] = frozenset()
 
     @property
     def unknown_records(self) -> int:
@@ -141,6 +143,7 @@ class _RecordTotals:
     od: int = 0
     unknown: int = 0
     unknown_periods: int = 0
+    unapproved_od: int = 0
 
 
 def _aggregate_opening(
@@ -206,6 +209,7 @@ def build_ledger(
     totals: defaultdict[str | None, _RecordTotals] = defaultdict(_RecordTotals)
     seen: set[str] = set()
     approved_od_dates: set[date] = set()
+    unapproved_od_dates: set[date] = set()
     conditional_od_records = 0
     warnings: set[str] = set()
     for record in records:
@@ -241,6 +245,8 @@ def build_ledger(
                     warnings.add("OD is not recognised by this rule pack.")
                 else:
                     conditional_od_records += 1
+                    bucket.unapproved_od += weight
+                    unapproved_od_dates.add(occurrence.date)
 
     buckets = []
     for subject_id, opening in openings.items():
@@ -268,6 +274,7 @@ def build_ledger(
                 total.unknown,
                 total.unknown_periods,
                 opening_worst_case,
+                unapproved_od_periods=total.unapproved_od,
             )
         )
     quality = snapshot.quality
@@ -281,4 +288,5 @@ def build_ledger(
         frozenset(approved_od_dates),
         conditional_od_records,
         tuple(sorted(warnings)),
+        unapproved_od_dates=frozenset(unapproved_od_dates),
     )

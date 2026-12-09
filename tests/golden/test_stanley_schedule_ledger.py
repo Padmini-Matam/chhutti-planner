@@ -6,6 +6,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from chhutti.adapters.yaml_rules import load_rule_pack
+from chhutti.engine.calculate import calculate_dashboard
 from chhutti.engine.ledger import build_ledger
 from chhutti.engine.models import (
     AttendanceBucket,
@@ -148,3 +149,10 @@ def test_stanley_holiday_cancellation_and_three_period_lab() -> None:
     assert round(Decimal(100 * bucket.attended_periods) / bucket.counted_periods, 2) == Decimal(
         "74.16"
     )
+    result = calculate_dashboard(ledger, rules)
+    (attendance,) = result.buckets
+    assert attendance.display_pct == Decimal("74.16")
+    assert result.overall_status == attendance.status == "conditional"
+    assert result.conditional_fee_inr == attendance.conditional_fee_inr == 2000
+    assert attendance.margin_periods == Decimal("-0.75")
+    assert attendance.safe_skip_periods == 0

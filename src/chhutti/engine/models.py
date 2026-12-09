@@ -344,14 +344,27 @@ class BucketResult(StrictModel):
     """Attendance result for one enforced policy bucket."""
 
     bucket_id: str
-    A: int = Field(ge=0)
-    T: int = Field(ge=0)
+    A: int | None = Field(ge=0)
+    T: int | None = Field(ge=0)
     raw_pct: Percentage | None = None
     eligibility_pct: Percentage | None = None
+    display_pct: Percentage | None = None
     threshold_pct: Percentage = Field(ge=0, le=100)
-    margin_periods: Decimal
-    safe_skip_periods: int = Field(ge=0)
-    next_class_skip_count: int = Field(ge=0)
+    margin_periods: Decimal | None
+    class_weight: int | None = Field(default=None, gt=0)
+    class_label: str | None = None
+    margin_classes: Decimal | None = None
+    safe_skip_periods: int | None = Field(ge=0)
+    safe_skip_classes: int | None = Field(default=None, ge=0)
+    next_class_skip_count: int | None = Field(ge=0)
+    buffer_threshold_pct: Percentage | None = Field(default=None, ge=0, le=100)
+    buffer_margin_periods: Decimal | None = None
+    buffer_margin_classes: Decimal | None = None
+    buffer_safe_skip_periods: int | None = Field(default=None, ge=0)
+    buffer_safe_skip_classes: int | None = Field(default=None, ge=0)
+    buffer_next_class_skip_count: int | None = Field(default=None, ge=0)
+    in_condonation_band: bool = False
+    conditional_fee_inr: int | None = Field(default=None, ge=0)
     quality: Literal["exact", "estimate", "unknown"]
     status: Literal["compliant", "conditional", "below_minimum", "unknown"]
     traces: list[CalculationTrace] = Field(default_factory=list)
@@ -359,7 +372,9 @@ class BucketResult(StrictModel):
     @model_validator(mode="after")
     def check_totals(self) -> "BucketResult":
         """Prevent impossible result totals."""
-        if self.A > self.T:
+        if (self.A is None) != (self.T is None):
+            raise ValueError("attendance totals must both be known or both be unknown")
+        if self.A is not None and self.T is not None and self.A > self.T:
             raise ValueError("attended periods exceed counted periods")
         return self
 
@@ -372,6 +387,8 @@ class DashboardResult(StrictModel):
     overall_status: Literal["compliant", "conditional", "below_minimum", "unknown"]
     warnings: list[str] = Field(default_factory=list)
     conditional_fee_inr: int | None = Field(default=None, ge=0)
+    next_class_skip_count: int | None = Field(default=None, ge=0)
+    buffer_next_class_skip_count: int | None = Field(default=None, ge=0)
     traces: list[CalculationTrace] = Field(default_factory=list)
 
 
