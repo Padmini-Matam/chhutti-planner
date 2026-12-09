@@ -128,9 +128,9 @@ class RuleSource(StrictModel):
 class Thresholds(StrictModel):
     """Normal attendance thresholds in percent."""
 
-    aggregate_pct: Percentage | None = Field(default=None, ge=0, le=100)
-    theory_pct: Percentage | None = Field(default=None, ge=0, le=100)
-    lab_pct: Percentage | None = Field(default=None, ge=0, le=100)
+    aggregate_pct: Percentage | None = Field(default=None, ge=0, le=100, decimal_places=2)
+    theory_pct: Percentage | None = Field(default=None, ge=0, le=100, decimal_places=2)
+    lab_pct: Percentage | None = Field(default=None, ge=0, le=100, decimal_places=2)
 
 
 class CountingRules(StrictModel):
@@ -154,7 +154,7 @@ class CondonationRules(StrictModel):
     """Conditional attendance relief policy."""
 
     enabled: bool
-    minimum_pct: Percentage | None = Field(default=None, ge=0, le=100)
+    minimum_pct: Percentage | None = Field(default=None, ge=0, le=100, decimal_places=2)
     grounds: list[str] = Field(default_factory=list)
     fee_inr: int | None = Field(default=None, ge=0)
     requires_approval: bool = True
@@ -349,6 +349,8 @@ class BucketResult(StrictModel):
     raw_pct: Percentage | None = None
     eligibility_pct: Percentage | None = None
     display_pct: Percentage | None = None
+    worst_case_pct: Percentage | None = None
+    best_case_pct: Percentage | None = None
     threshold_pct: Percentage = Field(ge=0, le=100)
     margin_periods: Decimal | None
     class_weight: int | None = Field(default=None, gt=0)
@@ -367,6 +369,7 @@ class BucketResult(StrictModel):
     conditional_fee_inr: int | None = Field(default=None, ge=0)
     quality: Literal["exact", "estimate", "unknown"]
     status: Literal["compliant", "conditional", "below_minimum", "unknown"]
+    status_reason: str | None = None
     traces: list[CalculationTrace] = Field(default_factory=list)
 
     @model_validator(mode="after")

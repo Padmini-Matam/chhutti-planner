@@ -70,8 +70,8 @@ def test_python_object_tag_is_rejected() -> None:
     ("scalar", "expected"),
     [
         (b"72.5", "72.5"),
-        (b"74.999999999999999", "74.999999999999999"),
-        (b"1:14.999999999999999", "74.999999999999999"),
+        (b"74.99", "74.99"),
+        (b"1:14.99", "74.99"),
     ],
 )
 def test_yaml_float_is_converted_to_exact_decimal(scalar: bytes, expected: str) -> None:
@@ -82,6 +82,15 @@ def test_yaml_float_is_converted_to_exact_decimal(scalar: bytes, expected: str) 
 
     assert isinstance(threshold, Decimal)
     assert threshold == Decimal(expected)
+
+
+@pytest.mark.parametrize("scalar", [b"74.999999999999999", b"1:14.999999999999999"])
+def test_overprecision_yaml_threshold_is_rejected_without_rounding(scalar: bytes) -> None:
+    contents = (PACK_DIR / "stanley-ou-2023.yaml").read_bytes()
+    contents = contents.replace(b"aggregate_pct: 75", b"aggregate_pct: " + scalar)
+
+    with pytest.raises(ValueError, match=r"thresholds\.aggregate_pct: .*2 decimal places"):
+        load_rule_pack(BytesIO(contents))
 
 
 @pytest.mark.parametrize("scalar", [b".nan", b".inf", b"-.inf"])

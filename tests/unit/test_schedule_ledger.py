@@ -348,7 +348,7 @@ def test_incomplete_subject_snapshot_does_not_supply_an_exact_aggregate(rules: R
     assert bucket.attended_periods is bucket.counted_periods is None
 
 
-def test_aggregate_of_subject_estimates_exposes_only_the_worst_case(rules: RulePack) -> None:
+def test_aggregate_of_subject_estimates_pairs_feasible_extremes(rules: RulePack) -> None:
     day = date(2026, 12, 15)
     snapshot = AttendanceSnapshot(
         as_of=day,
@@ -371,6 +371,7 @@ def test_aggregate_of_subject_estimates_exposes_only_the_worst_case(rules: RuleP
     (aggregate,) = build_ledger(snapshot, [], [], rules, day).buckets
     assert aggregate.quality == "estimate"
     assert aggregate.worst_case_totals == (0, 130)
+    assert aggregate.best_case_totals == (80, 110)
     assert aggregate.worst_case == Fraction(0, 130)
     assert aggregate.attended_range is aggregate.counted_range is None
     assert aggregate.attended_periods is aggregate.counted_periods is None
@@ -421,5 +422,6 @@ def test_snapshot_quality_and_estimate_ranges_survive_records(
     if quality == "estimate":
         assert bucket.attended_range == PeriodRange(minimum=9, maximum=11)
         assert bucket.counted_range == PeriodRange(minimum=12, maximum=15)
+        assert bucket.best_case_totals == (11, 12)
     else:
         assert bucket.attended_range is bucket.counted_range is None

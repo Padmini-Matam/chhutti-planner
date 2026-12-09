@@ -7,47 +7,62 @@ from decimal import Context, Decimal
 from fractions import Fraction
 
 from chhutti.engine.ledger import LedgerBucket, LedgerResult
-from chhutti.engine.models import BucketResult, CalculationTrace, DashboardResult, RulePack, Subject
+from chhutti.engine.models import (
+    BucketResult,
+    CalculationTrace,
+    DashboardResult,
+    RoundingRules,
+    RulePack,
+    Subject,
+)
 from chhutti.engine.rules import round_for_eligibility, threshold_for_kind
 from chhutti.engine.schedule import Occurrence
 
 
 @dataclass(frozen=True)
 class _ODPolicy:
-    use_approved: bool = True
-    possible_approved: bool = False
+    approved_condition: str | None = None
     possible_unapproved: bool = False
     warnings: tuple[str, ...] = ()
 
 
 def _od_policy(ledger: LedgerResult, rules: RulePack, teaching_day_cap: int | None) -> _ODPolicy:
     approved, unapproved = ledger.approved_od_dates, ledger.unapproved_od_dates
-    if not rules.od.enabled or not (approved or unapproved):
+    if not rules.od.enabled:
         return _ODPolicy()
 
     warnings = []
     if unapproved:
         warnings.append("Unapproved OD is counted as absence pending approval.")
-    weeks = rules.od.max_weeks_per_semester
-    if weeks is None:
-        return _ODPolicy(possible_unapproved=True, warnings=tuple(warnings))
+    policy = rules.od
+    weeks = policy.max_weeks_per_semester
+    cap = None
+    if weeks is not None:
+        cap = weeks * 7 if policy.cap_basis == "calendar_days" else teaching_day_cap
+        if weeks == 0:
+            cap = 0
 
-    cap = 0 if weeks == 0 else None
-    if cap is None and rules.od.cap_basis_confirmed:
-        cap = weeks * 7 if rules.od.cap_basis == "calendar_days" else teaching_day_cap
     opening_days = ledger.opening_od_days_used
-    # Even without complete opening history, the current dates alone can exceed a known cap.
-    if cap is not None and (opening_days or 0) + len(approved) > cap:
-        warnings.append("Current approved OD dates exceed the semester cap. Their periods count.")
-        return _ODPolicy(use_approved=False, warnings=tuple(warnings))
+    approved_days = (opening_days or 0) + len(approved)
+    if not policy.cap_basis_confirmed:
+        condition = "compliant if the OD cap is confirmed"
+        if cap is not None and approved_days > cap:
+            warnings.append("Approved OD dates exceed the provisional semester cap.")
+    elif cap is not None and approved_days > cap:
+        condition = "approved OD exceeds the semester cap; ask for corrected figures"
+    elif weeks is not None and (cap is None or opening_days is None):
+        condition = "compliant if the OD cap and prior usage are confirmed"
+    else:
+        condition = None
 
-    pending_fits = cap is None or (opening_days or 0) + len(approved | unapproved) <= cap
+    pending_fits = (
+        not policy.cap_basis_confirmed
+        or cap is None
+        or (opening_days or 0) + len(approved | unapproved) <= cap
+    )
     if unapproved and not pending_fits:
         warnings.append("The full set of current OD dates would exceed the semester cap.")
-    if cap is None or opening_days is None:
-        warnings.append("Current OD exclusions depend on confirming the cap or prior OD usage.")
-        return _ODPolicy(False, True, pending_fits, tuple(warnings))
-    return _ODPolicy(possible_unapproved=pending_fits, warnings=tuple(warnings))
+    return _ODPolicy(condition, pending_fits, tuple(warnings))
 
 
 def _comparison_pct(raw: Fraction, rules: RulePack) -> Fraction | Decimal:
@@ -77,21 +92,50 @@ class _Capacity:
     classes: int | None = None
 
 
-def _capacity(totals: tuple[int, int] | None, threshold: Decimal, weight: int | None) -> _Capacity:
+def _safe_skip_periods(
+    attended: int, counted: int, threshold: Decimal, rules: RulePack
+) -> int | None:
+    if threshold == 0:
+        return None
+    if rules.rounding.eligibility == "exact":
+        return max(0, (100 * attended / Fraction(threshold) - counted) // 1)
+    if not _passes(attended, counted, threshold, rules):
+        return 0
+    if rules.rounding.eligibility == "ceil" and Fraction(threshold) <= Fraction(
+        1, 10**rules.rounding.digits
+    ):
+        # A positive percentage always rounds up to at least one rounding increment.
+        return None
+
+    # Additional absences can only lower eligibility. Bracket the first failure,
+    # then find the last passing count using the same comparison as the status.
+    low, high = 0, 1
+    while _passes(attended, counted + high, threshold, rules):
+        low, high = high, high * 2
+    while high - low > 1:
+        middle = (low + high) // 2
+        if _passes(attended, counted + middle, threshold, rules):
+            low = middle
+        else:
+            high = middle
+    return low
+
+
+def _capacity(
+    totals: tuple[int, int] | None, threshold: Decimal, weight: int | None, rules: RulePack
+) -> _Capacity:
     if totals is None or totals[1] == 0:
         return _Capacity()
     attended, counted = totals
     p = Fraction(threshold) / 100
     margin = attended - p * counted
     class_margin = None if weight is None else round_for_eligibility(margin / weight, "exact", 0)
-    if p == 0:
-        return _Capacity(_finite_decimal(margin), class_margin)
-    remaining = max(Fraction(0), attended / p - counted)
+    periods = _safe_skip_periods(attended, counted, threshold, rules)
     return _Capacity(
         _finite_decimal(margin),
         class_margin,
-        remaining // 1,
-        None if weight is None else remaining // weight,
+        periods,
+        None if weight is None or periods is None else periods // weight,
     )
 
 
@@ -127,17 +171,25 @@ def _capacity_traces(
     threshold: Decimal,
     threshold_path: str,
     inputs: dict[str, object],
+    rounding: RoundingRules,
     *,
     buffered: bool = False,
 ) -> list[CalculationTrace]:
     prefix = "buffer_" if buffered else ""
     inputs = {**inputs, "threshold_pct": threshold}
+    period_formula = "max(0, floor(A / p - T)), p > 0"
+    class_formula = "max(0, floor((A / p - T) / w)), p > 0"
+    if rounding.eligibility != "exact":
+        period_formula = (
+            "Largest n >= 0 with round(100 * A / (T + n)) >= threshold_pct, or 0 if already short"
+        )
+        class_formula = "floor(safe_skip_periods / w)"
     metrics = [
         ("margin_periods", capacity.margin, "A - (threshold_pct / 100) * T", "weighted periods"),
         (
             "safe_skip_periods",
             capacity.periods,
-            "max(0, floor(A / p - T)), p > 0",
+            period_formula,
             "weighted periods",
         ),
     ]
@@ -148,12 +200,16 @@ def _capacity_traces(
                 (
                     "safe_skip_classes",
                     capacity.classes,
-                    "max(0, floor((A / p - T) / w)), p > 0",
+                    class_formula,
                     "classes",
                 ),
             ]
         )
-    inputs["p"] = _finite_decimal(Fraction(threshold) / 100)
+    inputs.update(
+        p=_finite_decimal(Fraction(threshold) / 100),
+        rounding=rounding.eligibility,
+        digits=rounding.digits,
+    )
     return [
         source.trace(prefix + name, value, formula, units, threshold_path, inputs.copy())
         for name, value, formula, units in metrics
@@ -183,19 +239,16 @@ def _calculate_bucket(
         raise ValueError(f"missing attendance rule: {threshold_path}")
     buffer_threshold = _finite_decimal(min(Fraction(100), Fraction(threshold) + Fraction(buffer)))
 
-    ledger_totals = bucket.worst_case_totals
-    restored = 0 if od.use_approved else bucket.record_od_periods
-    totals = (ledger_totals[0], ledger_totals[1] + restored) if ledger_totals is not None else None
+    totals = bucket.worst_case_totals
     attended, counted = totals if totals is not None else (None, None)
     estimated = bucket.quality == "estimate"
+    od_condition = od.approved_condition if bucket.excluded_od_periods else None
     assumptions = list(rules.assumptions)
     if estimated:
-        assumptions.append("Uses the ledger's worst feasible attendance totals.")
+        assumptions.append("Skip advice uses the ledger's worst feasible attendance totals.")
         warnings.append(f"{bucket_id}: attendance results are estimates.")
-    if restored:
-        assumptions.append(
-            "Counts recorded approved OD whose exclusion could not be verified within the cap."
-        )
+    if od_condition:
+        assumptions.append("Uses the ledger totals with approved OD periods excluded.")
     if bucket.unapproved_od_periods:
         assumptions.append("Counts unapproved OD as absence.")
     source = _TraceSource(f"{rules.id} v{rules.version} and attendance ledger", tuple(assumptions))
@@ -205,6 +258,16 @@ def _calculate_bucket(
     eligibility_pct = raw_pct if isinstance(eligibility, Fraction) else eligibility
     display_digits = rules.rounding.display_digits
     display_pct = round_for_eligibility(raw, "half_up", display_digits) if raw is not None else None
+    best_totals = bucket.best_case_totals
+    best_raw = (
+        Fraction(100 * best_totals[0], best_totals[1])
+        if best_totals is not None and best_totals[1] > 0
+        else None
+    )
+    worst_pct = display_pct if estimated else None
+    best_pct = (
+        round_for_eligibility(best_raw, "half_up", display_digits) if best_raw is not None else None
+    )
     passes = eligibility is not None and eligibility >= threshold
     minimum = rules.condonation.minimum_pct
     in_band = (
@@ -213,9 +276,7 @@ def _calculate_bucket(
         and eligibility is not None
         and minimum <= eligibility < threshold
     )
-    possible_od = (restored if od.possible_approved else 0) + (
-        bucket.unapproved_od_periods if od.possible_unapproved else 0
-    )
+    possible_od = bucket.unapproved_od_periods if od.possible_unapproved else 0
     depends_on_od = (
         not passes
         and attended is not None
@@ -223,24 +284,34 @@ def _calculate_bucket(
         and possible_od > 0
         and _passes(attended, counted - possible_od, threshold, rules)
     )
+    reason = None
     if raw is None:
         status = "unknown"
-    elif in_band or depends_on_od or (passes and estimated):
-        status = "conditional"
     else:
         status = "compliant" if passes else "below_minimum"
+        if not passes and best_raw is not None and _comparison_pct(best_raw, rules) >= threshold:
+            reason = "short in the worst case; ask the class in-charge for exact figures"
+        elif passes and od_condition:
+            reason = od_condition
+        elif depends_on_od:
+            reason = "reaching the normal threshold depends on OD exclusions"
+        elif in_band:
+            reason = "condonation is subject to the rule pack's conditions"
+        elif passes and estimated:
+            reason = "compliant in the estimated range; ask the class in-charge for exact figures"
+    if reason:
+        status = "conditional"
+        warnings.append(f"{bucket_id}: {reason}.")
 
+    attendance_description = "the worst-case estimate" if estimated else "attendance"
     if raw is not None and not passes:
-        warnings.append(f"{bucket_id}: attendance is below the normal threshold.")
+        warnings.append(f"{bucket_id}: {attendance_description} is below the normal threshold.")
     if eligibility is not None and eligibility < buffer_threshold:
-        warnings.append(f"{bucket_id}: attendance is below the safety-buffer threshold.")
-    if in_band:
-        warnings.append(f"{bucket_id}: condonation is subject to the rule pack's conditions.")
-    if depends_on_od:
-        warnings.append(f"{bucket_id}: reaching the normal threshold depends on OD exclusions.")
-
-    normal = _capacity(totals, threshold, weight)
-    buffered = _capacity(totals, buffer_threshold, weight)
+        warnings.append(
+            f"{bucket_id}: {attendance_description} is below the safety-buffer threshold."
+        )
+    normal = _capacity(totals, threshold, weight, rules)
+    buffered = _capacity(totals, buffer_threshold, weight, rules)
     counts: dict[str, object] = {"A": attended, "T": counted}
     units = "weighted periods"
     ratio_formula = "100 * A / T, T > 0"
@@ -252,13 +323,12 @@ def _calculate_bucket(
         source.trace(
             "T",
             counted,
-            "Ledger counted total + restored OD",
+            "Ledger counted total with approved OD excluded",
             units,
             "od.treatment",
             {
-                "ledger_T": ledger_totals[1] if ledger_totals is not None else None,
-                "restored_od_periods": restored,
-                "excluded_od_periods": bucket.excluded_od_periods - restored,
+                "ledger_T": counted,
+                "excluded_od_periods": bucket.excluded_od_periods,
             },
         ),
         source.trace("raw_pct", raw_pct, ratio_formula, "percent", "counting.mode", counts.copy()),
@@ -295,6 +365,21 @@ def _calculate_bucket(
             {"threshold_pct": threshold, "safety_buffer_pp": buffer},
         ),
     ]
+    if estimated and totals is not None and best_totals is not None:
+        for metric, value, (case_a, case_t) in (
+            ("worst_case_pct", worst_pct, totals),
+            ("best_case_pct", best_pct, best_totals),
+        ):
+            traces.append(
+                source.trace(
+                    metric,
+                    value,
+                    f"Apply half_up to {ratio_formula} using the feasible estimate totals",
+                    "percent",
+                    "rounding.display_digits",
+                    {"A": case_a, "T": case_t, "digits": display_digits},
+                )
+            )
     if weight is not None:
         traces.append(
             source.trace(
@@ -307,10 +392,18 @@ def _calculate_bucket(
             )
         )
     capacity_inputs = {**counts, "w": weight, "class_label": label}
-    traces.extend(_capacity_traces(source, normal, threshold, threshold_path, capacity_inputs))
+    traces.extend(
+        _capacity_traces(source, normal, threshold, threshold_path, capacity_inputs, rounding)
+    )
     traces.extend(
         _capacity_traces(
-            source, buffered, buffer_threshold, threshold_path, capacity_inputs, buffered=True
+            source,
+            buffered,
+            buffer_threshold,
+            threshold_path,
+            capacity_inputs,
+            rounding,
+            buffered=True,
         )
     )
     fee = rules.condonation.fee_inr if in_band else None
@@ -338,6 +431,8 @@ def _calculate_bucket(
         raw_pct=raw_pct,
         eligibility_pct=eligibility_pct,
         display_pct=display_pct,
+        worst_case_pct=worst_pct,
+        best_case_pct=best_pct,
         threshold_pct=threshold,
         margin_periods=normal.margin,
         class_weight=weight,
@@ -355,6 +450,7 @@ def _calculate_bucket(
         conditional_fee_inr=fee,
         quality=bucket.quality,
         status=status,
+        status_reason=reason,
         traces=traces,
     )
 
@@ -440,8 +536,8 @@ def calculate_dashboard(
     can also bound the input here. A teaching-day OD cap, when supplied, must be the
     confirmed semester allowance in distinct teaching days.
 
-    Period and identical-class capacity use the exact threshold. Scheduled capacity
-    uses eligibility rounding and the actual sequence of class weights.
+    All skip capacity uses the rule's eligibility comparison. Scheduled capacity
+    uses the actual sequence of class weights.
     """
     if isinstance(safety_buffer_pp, bool) or not isinstance(safety_buffer_pp, (Decimal, int)):
         raise ValueError("safety buffer must be a Decimal or integer")
