@@ -1,10 +1,22 @@
 """Validated input and result contracts for the attendance engine."""
 
 from datetime import date, datetime, time
-from decimal import Decimal
-from typing import Any, Literal
+from decimal import Decimal, InvalidOperation
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+
+
+def _parse_percentage(value: object) -> Decimal:
+    if isinstance(value, bool) or not isinstance(value, (int, str, Decimal)):
+        raise ValueError("percentage must be an int, str, or Decimal")
+    try:
+        return Decimal(value)
+    except InvalidOperation as error:
+        raise ValueError("percentage must be a valid decimal number") from error
+
+
+Percentage = Annotated[Decimal, BeforeValidator(_parse_percentage)]
 
 
 class StrictModel(BaseModel):
@@ -84,15 +96,14 @@ class Timetable(StrictModel):
     @model_validator(mode="after")
     def check_references(self) -> "Timetable":
         """Reject duplicate IDs, missing subjects and overlapping weekly slots."""
-        subject_ids = [item.id for item in self.subjects]
-        if len(subject_ids) != len(set(subject_ids)):
+        subject_ids = {item.id for item in self.subjects}
+        if len(subject_ids) != len(self.subjects):
             raise ValueError("duplicate subject IDs")
-        for collection in (self.slots, self.extra_sessions):
-            ids = [item.id for item in collection]
-            if len(ids) != len(set(ids)):
-                raise ValueError("duplicate class IDs")
-            if any(item.subject_id not in subject_ids for item in collection):
-                raise ValueError("class references unknown subject")
+        sessions = [*self.slots, *self.extra_sessions]
+        if len({item.id for item in sessions}) != len(sessions):
+            raise ValueError("duplicate class IDs")
+        if any(item.subject_id not in subject_ids for item in sessions):
+            raise ValueError("class references unknown subject")
         for weekday in range(7):
             day_slots = sorted(
                 (slot for slot in self.slots if slot.weekday == weekday),
@@ -117,9 +128,9 @@ class RuleSource(StrictModel):
 class Thresholds(StrictModel):
     """Normal attendance thresholds in percent."""
 
-    aggregate_pct: Decimal | None = Field(default=None, ge=0, le=100)
-    theory_pct: Decimal | None = Field(default=None, ge=0, le=100)
-    lab_pct: Decimal | None = Field(default=None, ge=0, le=100)
+    aggregate_pct: Percentage | None = Field(default=None, ge=0, le=100)
+    theory_pct: Percentage | None = Field(default=None, ge=0, le=100)
+    lab_pct: Percentage | None = Field(default=None, ge=0, le=100)
 
 
 class CountingRules(StrictModel):
@@ -143,7 +154,7 @@ class CondonationRules(StrictModel):
     """Conditional attendance relief policy."""
 
     enabled: bool
-    minimum_pct: Decimal | None = Field(default=None, ge=0, le=100)
+    minimum_pct: Percentage | None = Field(default=None, ge=0, le=100)
     grounds: list[str] = Field(default_factory=list)
     fee_inr: int | None = Field(default=None, ge=0)
     requires_approval: bool = True
@@ -291,13 +302,15 @@ class LeavePlan(StrictModel):
     approved: bool = False
     attend_until_date: date | None = None
     horizon_date: date
-    safety_buffer_pp: Decimal = Field(default=Decimal("2"), ge=0, le=100)
+    safety_buffer_pp: Percentage = Field(default=Decimal("2"), ge=0, le=100)
 
     @model_validator(mode="after")
     def check_dates(self) -> "LeavePlan":
-        """Require ordered leave and horizon dates."""
+        """Require ordered dates and no overlap between attendance and leave."""
         if self.start_date > self.end_date or self.horizon_date < self.end_date:
             raise ValueError("leave dates or horizon are reversed")
+        if self.attend_until_date is not None and self.attend_until_date >= self.start_date:
+            raise ValueError("attend_until_date must be before start_date")
         return self
 
 
@@ -320,9 +333,9 @@ class BucketResult(StrictModel):
     bucket_id: str
     A: int = Field(ge=0)
     T: int = Field(ge=0)
-    raw_pct: Decimal | None = None
-    eligibility_pct: Decimal | None = None
-    threshold_pct: Decimal = Field(ge=0, le=100)
+    raw_pct: Percentage | None = None
+    eligibility_pct: Percentage | None = None
+    threshold_pct: Percentage = Field(ge=0, le=100)
     margin_periods: Decimal
     safe_skip_periods: int = Field(ge=0)
     next_class_skip_count: int = Field(ge=0)

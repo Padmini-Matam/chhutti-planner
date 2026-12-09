@@ -9,12 +9,14 @@ from pydantic import ValidationError
 from chhutti.engine.models import (
     AttendanceBucket,
     AttendanceSnapshot,
+    ExtraSession,
     LeavePlan,
     PeriodRange,
     RulePack,
     Semester,
     Slot,
     Subject,
+    Thresholds,
     Timetable,
 )
 
@@ -76,6 +78,17 @@ def rule_data() -> dict[str, object]:
     }
 
 
+def leave_plan_data() -> dict[str, object]:
+    """Return a valid synthetic leave plan."""
+    return {
+        "id": "leave",
+        "start_date": date(2026, 12, 2),
+        "end_date": date(2026, 12, 3),
+        "leave_type": "personal",
+        "horizon_date": date(2026, 12, 20),
+    }
+
+
 def test_valid_contracts() -> None:
     """Accept valid semester, timetable, rule, snapshot and plan contracts."""
     assert Semester(**semester_data()).id == "s1"
@@ -89,16 +102,7 @@ def test_valid_contracts() -> None:
         source="class in-charge",
     )
     assert snapshot.buckets[0].attended_periods == 30
-    assert (
-        LeavePlan(
-            id="leave",
-            start_date=date(2026, 12, 2),
-            end_date=date(2026, 12, 3),
-            leave_type="personal",
-            horizon_date=date(2026, 12, 20),
-        ).approved
-        is False
-    )
+    assert LeavePlan(**leave_plan_data()).approved is False
 
 
 def test_unknown_fields_forbidden() -> None:
@@ -159,6 +163,19 @@ def test_duplicate_ids_rejected() -> None:
         Timetable(**data)
 
 
+def test_slot_and_extra_session_cannot_share_id() -> None:
+    """Require a single class ID namespace across both session types."""
+    data = timetable_data() | {
+        "extra_sessions": [
+            ExtraSession(
+                id="a", subject_id="math", date=date(2026, 12, 6), start_time=time(9), periods=1
+            )
+        ],
+    }
+    with pytest.raises(ValidationError, match="duplicate class IDs"):
+        Timetable(**data)
+
+
 def test_unknown_subject_rejected() -> None:
     """Require each class to refer to a defined subject."""
     data = timetable_data()
@@ -190,6 +207,146 @@ def test_per_subject_rule_requires_both_thresholds() -> None:
     data = rule_data() | {"scope": "per_subject"}
     with pytest.raises(ValidationError, match="requires theory_pct and lab_pct"):
         RulePack(**data)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(75, Decimal("75")), ("72.5", Decimal("72.5")), (Decimal("65.25"), Decimal("65.25"))],
+)
+def test_percentage_accepts_exact_inputs(value: int | str | Decimal, expected: Decimal) -> None:
+    """Convert integer and string percentages to Decimal and accept existing Decimals."""
+    actual = Thresholds.model_validate({"aggregate_pct": value}).aggregate_pct
+    assert isinstance(actual, Decimal)
+    assert actual == expected
+
+
+@pytest.mark.parametrize("value", [74.9, True])
+def test_percentage_rejects_float_and_bool(value: float | bool) -> None:
+    """Reject floating-point and boolean percentages."""
+    with pytest.raises(ValidationError, match="percentage must be an int, str, or Decimal"):
+        Thresholds.model_validate({"aggregate_pct": value})
+
+
+def test_stanley_documented_rule_pack() -> None:
+    """Validate the Stanley example from docs/03_plan.md as a YAML-style mapping."""
+    data = {
+        "schema_version": 1,
+        "id": "stanley-ou-2023",
+        "version": 1,
+        "label": "Stanley College (Autonomous, OU), 2023–24",
+        "status": "draft",
+        "sources": [
+            {
+                "kind": "official",
+                "url": (
+                    "https://www.stanley.edu.in/_files/ugd/"
+                    "d15c6e_70850352057e42f1b20071753139de4f.pdf"
+                ),
+                "note": "Recorded in Understand; this preset uses the 2023–24 regulations.",
+            },
+            {"kind": "interview", "note": "2026 graduate reports a lab counts as three periods."},
+        ],
+        "scope": "aggregate",
+        "thresholds": {"aggregate_pct": 75, "theory_pct": None, "lab_pct": None},
+        "counting": {"mode": "periods", "default_theory_periods": 1, "default_lab_periods": 3},
+        "rounding": {
+            "eligibility": "exact",
+            "digits": 0,
+            "display_digits": 2,
+            "confirmed": False,
+        },
+        "condonation": {
+            "enabled": True,
+            "minimum_pct": 65,
+            "grounds": ["medical"],
+            "fee_inr": 2000,
+            "requires_approval": True,
+            "requires_certificate": True,
+        },
+        "od": {
+            "enabled": True,
+            "treatment": "exclude_denominator",
+            "requires_prior_approval": True,
+            "max_weeks_per_semester": 4,
+            "cap_basis": "calendar_days",
+            "cap_basis_confirmed": False,
+        },
+        "cutoff": {"source": "semester.exam_cutoff_date", "inclusive": True},
+        "assumptions": [
+            "Exact comparison until rounding is confirmed.",
+            "Four weeks provisionally means 28 distinct calendar days; confirm before OD advice.",
+        ],
+    }
+    pack = RulePack.model_validate(data)
+    assert pack.thresholds.aggregate_pct == Decimal("75")
+    assert pack.condonation.minimum_pct == Decimal("65")
+
+
+def test_per_subject_documented_rule_pack() -> None:
+    """Validate the per-subject example from docs/03_plan.md as a YAML-style mapping."""
+    data = {
+        "schema_version": 1,
+        "id": "per-subject-example",
+        "version": 1,
+        "label": "JNTU-style example — confirm with your college",
+        "status": "illustrative",
+        "sources": [
+            {
+                "kind": "assumption",
+                "note": (
+                    "User-supplied 75 percent per-subject example; no official source verified."
+                ),
+            },
+        ],
+        "scope": "per_subject",
+        "thresholds": {"aggregate_pct": None, "theory_pct": 75, "lab_pct": 75},
+        "counting": {"mode": "sessions", "default_theory_periods": 1, "default_lab_periods": 1},
+        "rounding": {
+            "eligibility": "exact",
+            "digits": 0,
+            "display_digits": 2,
+            "confirmed": False,
+        },
+        "condonation": {
+            "enabled": False,
+            "minimum_pct": None,
+            "grounds": [],
+            "fee_inr": None,
+            "requires_approval": True,
+            "requires_certificate": True,
+        },
+        "od": {
+            "enabled": False,
+            "treatment": "exclude_denominator",
+            "requires_prior_approval": True,
+            "max_weeks_per_semester": None,
+            "cap_basis": "calendar_days",
+            "cap_basis_confirmed": False,
+        },
+        "cutoff": {"source": "semester.exam_cutoff_date", "inclusive": True},
+        "assumptions": [
+            "Theory and labs both require 75 percent separately.",
+            "One session counts once regardless of duration; confirm locally.",
+            "Medical and OD exceptions disabled until documented.",
+        ],
+    }
+    pack = RulePack.model_validate(data)
+    assert pack.thresholds.theory_pct == Decimal("75")
+    assert pack.thresholds.lab_pct == Decimal("75")
+
+
+def test_leave_plan_accepts_attendance_until_day_before_leave() -> None:
+    """Allow attendance through the day immediately before leave starts."""
+    attend_until = date(2026, 12, 1)
+    plan = LeavePlan(**leave_plan_data(), attend_until_date=attend_until)
+    assert plan.attend_until_date == attend_until
+
+
+@pytest.mark.parametrize("attend_until", [date(2026, 12, 2), date(2026, 12, 3)])
+def test_leave_plan_rejects_attendance_on_or_after_start(attend_until: date) -> None:
+    """Reject inclusive attendance dates that overlap leave."""
+    with pytest.raises(ValidationError, match="attend_until_date must be before start_date"):
+        LeavePlan(**leave_plan_data(), attend_until_date=attend_until)
 
 
 def test_estimate_requires_feasible_ranges() -> None:
