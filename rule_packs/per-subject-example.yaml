@@ -1,0 +1,43 @@
+schema_version: 1
+id: per-subject-example
+version: 1
+label: JNTU-style example — confirm with your college
+status: illustrative
+sources:
+  - kind: assumption
+    note: User-supplied 75 percent per-subject example; no official source verified.
+scope: per_subject
+thresholds:
+  aggregate_pct: null
+  theory_pct: 75
+  lab_pct: 75
+counting:
+  mode: sessions
+  default_theory_periods: 1
+  default_lab_periods: 1
+rounding:
+  eligibility: exact
+  digits: 0
+  display_digits: 2
+  confirmed: false
+condonation:
+  enabled: false
+  minimum_pct: null
+  grounds: []
+  fee_inr: null
+  requires_approval: true
+  requires_certificate: true
+od:
+  enabled: false
+  treatment: exclude_denominator
+  requires_prior_approval: true
+  max_weeks_per_semester: null
+  cap_basis: calendar_days
+  cap_basis_confirmed: false
+cutoff:
+  source: semester.exam_cutoff_date
+  inclusive: true
+assumptions:
+  - Theory and labs both require 75 percent separately.
+  - One session counts once regardless of duration; confirm locally.
+  - Medical and OD exceptions disabled until documented.
