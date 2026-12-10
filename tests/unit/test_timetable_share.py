@@ -2,11 +2,17 @@
 
 import json
 from datetime import date
+from decimal import Decimal
 
 import pytest
 
+from chhutti.adapters._json import MAX_JSON_BYTES
 from chhutti.adapters.json_files import BackupState, export_backup
 from chhutti.adapters.timetable_share import apply_timetable, export_timetable, preview_timetable
+from chhutti.engine.calculate import calculate_dashboard
+from chhutti.engine.ledger import build_ledger
+from chhutti.engine.models import AttendanceBucket, AttendanceSnapshot, LeavePlan, Thresholds
+from chhutti.engine.schedule import expand_schedule
 
 
 def test_share_contains_only_class_fields(backup_state: BackupState) -> None:
@@ -62,10 +68,27 @@ def test_preview_summarizes_weekly_periods_without_changes(backup_state: BackupS
     assert preview.exam_cutoff_date == backup_state.semester.exam_cutoff_date
     assert preview.timezone == "Asia/Kolkata"
     assert preview.holidays == (date(2026, 9, 21),)
+    assert preview_timetable(data, backup_state).warning is None
     assert export_backup(backup_state) == before
 
 
-def test_apply_keeps_personal_state_and_removes_unmatched_records(
+def test_timetable_size_limit(backup_state: BackupState) -> None:
+    room = MAX_JSON_BYTES - len(export_timetable(backup_state, class_label=""))
+    label = "x" * (room - 2) + "é"
+    data = export_timetable(backup_state, class_label=label)
+
+    assert len(data) == MAX_JSON_BYTES
+    assert preview_timetable(data).class_label == label
+    apply_timetable(backup_state, data)
+    with pytest.raises(ValueError, match="chhutti-timetable file exceeds the .* size limit"):
+        export_timetable(backup_state, class_label=label + "x")
+    with pytest.raises(ValueError, match="chhutti-timetable file exceeds the .* size limit"):
+        preview_timetable(data + b" ")
+    with pytest.raises(ValueError, match="chhutti-timetable file exceeds the .* size limit"):
+        apply_timetable(backup_state, data + b" ")
+
+
+def test_apply_drops_all_records_for_a_different_timetable_id(
     backup_state: BackupState,
 ) -> None:
     before = export_backup(backup_state)
@@ -73,7 +96,6 @@ def test_apply_keeps_personal_state_and_removes_unmatched_records(
     data["timetable_id"] = "replacement-timetable"
     data["revision"] = 5
     data["holidays"] = ["2026-09-08"]
-    data["end_date"] = "2026-12-20"
 
     result = apply_timetable(backup_state, json.dumps(data).encode())
     updated = result.state
@@ -84,12 +106,12 @@ def test_apply_keeps_personal_state_and_removes_unmatched_records(
     assert updated.timetable.extra_sessions == []
     assert updated.timetable.semester_id == backup_state.semester.id
     assert updated.semester.holidays == [date(2026, 9, 8)]
-    assert updated.semester.end_date == date(2026, 12, 20)
     assert updated.snapshot == backup_state.snapshot
     assert updated.leave_plans == backup_state.leave_plans
     assert updated.rule_pack == backup_state.rule_pack
-    assert updated.records == [backup_state.records[0]]
-    assert result.dropped_records == 2
+    assert updated.records == []
+    assert result.dropped_records == 3
+    assert not result.attendance_reset
     updated.snapshot.buckets[0].attended_periods = 0
     updated.leave_plans.clear()
     assert export_backup(backup_state) == before
@@ -104,6 +126,136 @@ def test_apply_drops_record_when_slot_is_reassigned(backup_state: BackupState) -
     assert result.state.timetable.slots[0].subject_id == "lab"
     assert result.state.records == [backup_state.records[1]]
     assert result.dropped_records == 2
+
+
+def test_apply_drops_morning_cancellation_when_slot_moves_to_afternoon(
+    backup_state: BackupState,
+) -> None:
+    data = json.loads(export_timetable(backup_state))
+    data["slots"][0].update(start_time="14:00:00", end_time="15:00:00")
+
+    result = apply_timetable(backup_state, json.dumps(data).encode())
+
+    assert result.state.records == [backup_state.records[1]]
+    assert result.dropped_records == 2
+    assert backup_state.records[0].status == "cancelled"
+    assert backup_state.records[0].note == "Synthetic personal cancellation note"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("semester_id", "another-semester"),
+        ("start_date", "2026-09-06"),
+        ("end_date", "2026-12-20"),
+        ("exam_cutoff_date", "2026-12-16"),
+    ],
+)
+def test_each_semester_identity_change_requires_reset(
+    backup_state: BackupState, field: str, value: str
+) -> None:
+    if field == "semester_id":
+        data = export_timetable(backup_state, semester_id=value)
+    else:
+        wire = json.loads(export_timetable(backup_state))
+        wire[field] = value
+        data = json.dumps(wire).encode()
+
+    assert preview_timetable(data, backup_state).warning == "New semester: attendance will be reset"
+    with pytest.raises(ValueError, match="reset_attendance=True"):
+        apply_timetable(backup_state, data)
+    result = apply_timetable(backup_state, data, reset_attendance=True)
+    assert result.attendance_reset
+    assert getattr(result.state.semester, "id" if field == "semester_id" else field) == (
+        value if field == "semester_id" else date.fromisoformat(value)
+    )
+    assert result.state.timetable.semester_id == result.state.semester.id
+
+
+def test_january_timetable_requires_reset_and_dashboard_is_unknown(
+    backup_state: BackupState,
+) -> None:
+    state = backup_state.model_copy(deep=True)
+    january_leave = LeavePlan(
+        id="january-leave",
+        start_date=date(2027, 1, 5),
+        end_date=date(2027, 1, 6),
+        leave_type="personal",
+    )
+    state.leave_plans.append(january_leave)
+    before = export_backup(state)
+    wire = json.loads(export_timetable(state))
+    wire.update(start_date="2027-01-04", end_date="2027-05-28", exam_cutoff_date="2027-05-21")
+    data = json.dumps(wire).encode()
+
+    assert _dashboard_status(state, date(2026, 9, 7)) == "compliant"
+    with pytest.raises(ValueError, match="New semester: attendance will be reset"):
+        apply_timetable(state, data)
+    assert export_backup(state) == before
+
+    result = apply_timetable(state, data, reset_attendance=True)
+    updated = result.state
+    assert result.attendance_reset
+    assert result.dropped_records == 3
+    assert result.dropped_leave_plans == 1
+    assert updated.snapshot.quality == "unknown"
+    assert updated.snapshot.buckets == [AttendanceBucket()]
+    assert updated.snapshot.od_days_used is None
+    assert updated.records == []
+    assert updated.leave_plans == [january_leave]
+    assert _dashboard_status(updated, date(2027, 1, 5)) == "unknown"
+    assert export_backup(state) == before
+
+
+@pytest.mark.parametrize("keep_theory_history", [True, False])
+def test_removed_lab_bucket_is_reported_and_dashboard_uses_remaining_subject(
+    backup_state: BackupState, keep_theory_history: bool
+) -> None:
+    state = backup_state.model_copy(deep=True)
+    state.rule_pack.scope = "per_subject"
+    state.rule_pack.thresholds = Thresholds(theory_pct=Decimal(75), lab_pct=Decimal(75))
+    buckets = [AttendanceBucket(subject_id="lab", attended_periods=1, counted_periods=4)]
+    if keep_theory_history:
+        buckets.append(AttendanceBucket(subject_id="theory", attended_periods=3, counted_periods=4))
+    state.snapshot = AttendanceSnapshot(
+        as_of=state.snapshot.as_of,
+        scope="per_subject",
+        buckets=buckets,
+        quality="exact",
+        source="test",
+    )
+    wire = json.loads(export_timetable(state))
+    wire["subjects"].pop()
+    wire["slots"].pop()
+
+    result = apply_timetable(state, json.dumps(wire).encode())
+
+    assert result.dropped_snapshot_subject_ids == ("lab",)
+    assert [bucket.subject_id for bucket in result.state.snapshot.buckets] == ["theory"]
+    assert _dashboard_status(result.state, date(2026, 9, 14)) == (
+        "compliant" if keep_theory_history else "unknown"
+    )
+
+
+def _dashboard_status(state: BackupState, evaluation_date: date) -> str:
+    schedule = expand_schedule(
+        state.semester,
+        state.timetable,
+        state.rule_pack,
+        state.semester.start_date,
+        state.semester.exam_cutoff_date,
+    )
+    ledger = build_ledger(
+        state.snapshot,
+        state.records,
+        schedule,
+        state.rule_pack,
+        evaluation_date,
+        subject_ids=[subject.id for subject in state.timetable.subjects],
+    )
+    return calculate_dashboard(
+        ledger, state.rule_pack, subjects=state.timetable.subjects
+    ).overall_status
 
 
 @pytest.mark.parametrize(

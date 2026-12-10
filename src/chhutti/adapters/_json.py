@@ -30,10 +30,21 @@ def validation_message(error: ValidationError) -> str:
     )
 
 
+def _check_size(data: bytes, kind: str) -> None:
+    if len(data) > MAX_JSON_BYTES:
+        raise ValueError(f"{kind} file exceeds the {MAX_JSON_BYTES // 1024} KB size limit")
+
+
+def write_json(document: BaseModel, *, kind: str, exclude_none: bool = False) -> bytes:
+    """Serialize a document that fits the shared upload limit."""
+    data = document.model_dump_json(exclude_none=exclude_none).encode("utf-8")
+    _check_size(data, kind)
+    return data
+
+
 def read_json[Document: BaseModel](data: bytes, *, kind: str, model: type[Document]) -> Document:
     """Validate an upload's envelope and its typed contents."""
-    if len(data) > MAX_JSON_BYTES:
-        raise ValueError(f"{kind} file exceeds the 256 KB size limit")
+    _check_size(data, kind)
 
     try:
         contents = data.decode("utf-8")
