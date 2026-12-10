@@ -7,7 +7,7 @@ name = "chhutti"
 version = "0.1.0"
 description = "Attendance leave planner for Indian college students"
 requires-python = ">=3.12"
-dependencies = ["streamlit", "pydantic>=2,<3", "PyYAML", "icalendar"]
+dependencies = ["streamlit", "pydantic>=2,<3", "PyYAML", "icalendar", "pandas"]
 
 [project.optional-dependencies]
 dev = ["pytest", "hypothesis", "ruff"]

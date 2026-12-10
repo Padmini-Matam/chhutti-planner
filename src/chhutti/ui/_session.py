@@ -1,0 +1,71 @@
+"""In-memory working state and widget resets for the setup page."""
+
+from datetime import UTC, date, datetime
+from uuid import uuid4
+
+import streamlit as st
+from pydantic import ValidationError
+
+from chhutti.adapters.json_files import BackupState
+from chhutti.engine.models import (
+    AttendanceBucket,
+    AttendanceSnapshot,
+    RulePack,
+    Semester,
+    Subject,
+    Timetable,
+)
+
+
+def widget_key(section: str, field: str) -> str:
+    """Separate widgets from old inputs after replacing a section's data."""
+    generation = st.session_state.get(f"generation_{section}", 0)
+    return f"{section}_{generation}_{field}"
+
+
+def save_state(state: BackupState, message: str, *refresh: str) -> None:
+    """Keep a validated update in this session and refresh affected widgets."""
+    st.session_state.setup_state = state
+    st.session_state.setup_notice = message
+    st.session_state.pop("backup_downloaded_at", None)
+    for section in refresh:
+        key = f"generation_{section}"
+        st.session_state[key] = st.session_state.get(key, 0) + 1
+    st.rerun()
+
+
+def unknown_snapshot(rule: RulePack, as_of: date, subjects: list[Subject]) -> AttendanceSnapshot:
+    """Create an unknown baseline, including subject buckets once they exist."""
+    ids = [subject.id for subject in subjects] if rule.scope == "per_subject" else []
+    return AttendanceSnapshot(
+        as_of=as_of,
+        scope="per_subject" if ids else "aggregate",
+        buckets=[AttendanceBucket(subject_id=subject_id) for subject_id in ids or [None]],
+        quality="unknown",
+        source="Setup",
+    )
+
+
+def empty_state(semester: Semester, rule: RulePack) -> BackupState:
+    """Start a semester with an empty timetable and unknown attendance."""
+    return BackupState(
+        exported_at=datetime.now(UTC),
+        semester=semester,
+        rule_pack=rule,
+        timetable=Timetable(
+            schema_version=1,
+            id=uuid4().hex,
+            revision=1,
+            semester_id=semester.id,
+            subjects=[],
+        ),
+        snapshot=unknown_snapshot(rule, semester.start_date, []),
+    )
+
+
+def validation_message(error: ValidationError) -> str:
+    """Show validation messages without reproducing the student's input."""
+    return "; ".join(
+        issue["msg"].removeprefix("Value error, ")
+        for issue in error.errors(include_input=False, include_url=False)
+    )

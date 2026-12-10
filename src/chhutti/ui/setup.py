@@ -1,0 +1,359 @@
+"""Guide students through setup and manage personal backups in memory."""
+
+from datetime import UTC, date, datetime
+from pathlib import Path
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import streamlit as st
+from pydantic import ValidationError
+
+from chhutti.adapters.json_files import (
+    BackupState,
+    export_backup,
+    import_backup,
+    scheduled_record_keys,
+)
+from chhutti.adapters.yaml_rules import load_rule_pack
+from chhutti.engine.models import RulePack, Semester
+from chhutti.engine.rules import build_custom_rule_pack, unverified_items
+from chhutti.samples import stanley_sample
+from chhutti.ui._session import (
+    empty_state,
+    save_state,
+    unknown_snapshot,
+    widget_key,
+)
+from chhutti.ui.snapshot import render_snapshot
+from chhutti.ui.timetable import render_cancellations, render_timetable
+
+_STANLEY = "Stanley 2023–24"
+_EXAMPLE = "Per-subject example"
+_CUSTOM = "My college's rules"
+_ALL_SECTIONS = ("rules", "semester", "timetable", "snapshot", "cancellations", "backup")
+
+
+def _save_rule(state: BackupState, rule: RulePack) -> None:
+    original = state.rule_pack
+    changed_units = (original.scope, original.counting.mode) != (rule.scope, rule.counting.mode)
+    semester = state.semester.model_copy(
+        update={"rule_pack_id": rule.id, "rule_pack_version": rule.version}
+    )
+    snapshot = state.snapshot
+    if changed_units:
+        snapshot = unknown_snapshot(rule, snapshot.as_of, state.timetable.subjects)
+    applicable = scheduled_record_keys(
+        semester, state.timetable, rule, (record.date for record in state.records)
+    )
+    records = [
+        record
+        for record in state.records
+        if (record.occurrence_id, record.date, record.subject_id) in applicable
+    ]
+    message = (
+        "Rules saved. Enter a new attendance snapshot in step 4."
+        if changed_units
+        else "Rules saved."
+    )
+    save_state(
+        state.model_copy(
+            update={
+                "semester": semester,
+                "rule_pack": rule,
+                "snapshot": snapshot,
+                "records": records,
+            }
+        ),
+        message,
+        "snapshot",
+        "cancellations",
+    )
+
+
+def _custom_form(saved: RulePack | None) -> RulePack | None:
+    key = widget_key("rules", "custom")
+    threshold = None
+    if saved:
+        threshold = (
+            saved.thresholds.aggregate_pct
+            if saved.scope == "aggregate"
+            else saved.thresholds.theory_pct
+        )
+    condonation = saved.condonation if saved else None
+    scope = st.radio(
+        "Attendance rule applies to",
+        ["Overall", "Each subject"],
+        index=int(saved is not None and saved.scope == "per_subject"),
+        key=f"{key}_scope",
+    )
+    minimum = st.text_input(
+        "Minimum attendance (%)",
+        value=str(threshold) if threshold is not None else "",
+        key=f"{key}_min",
+    ).strip()
+    threshold_error = st.empty()
+    lab_periods = st.number_input(
+        "Periods counted for a lab",
+        min_value=1,
+        value=saved.counting.default_lab_periods if saved else None,
+        key=f"{key}_labs",
+    )
+    lab_error = st.empty()
+    allow_condonation = st.checkbox(
+        "My college allows condonation",
+        value=bool(condonation and condonation.enabled),
+        key=f"{key}_allow_condonation",
+    )
+    condonation_minimum = None
+    fee = None
+    if allow_condonation:
+        previous_minimum = condonation.minimum_pct if condonation else None
+        condonation_minimum = st.text_input(
+            "Minimum for condonation (%)",
+            value=str(previous_minimum) if previous_minimum is not None else "",
+            key=f"{key}_condonation",
+        ).strip()
+        condonation_error = st.empty()
+        fee = st.number_input(
+            "Condonation fee (₹, optional)",
+            min_value=0,
+            value=condonation.fee_inr if condonation else None,
+            key=f"{key}_fee",
+        )
+    od_enabled = st.checkbox(
+        "My college excludes approved on-duty absences",
+        value=saved.od.enabled if saved else False,
+        key=f"{key}_od",
+    )
+    if not st.button("Use my college's rules", key=f"{key}_save"):
+        return None
+
+    if not minimum:
+        threshold_error.error("Enter the minimum attendance your college requires.")
+    if lab_periods is None:
+        lab_error.error("Enter how many periods your college counts for a lab.")
+    if condonation_minimum == "":
+        condonation_error.error("Enter the minimum attendance required for condonation.")
+    if not minimum or lab_periods is None or condonation_minimum == "":
+        return None
+    try:
+        return build_custom_rule_pack(
+            minimum_pct=minimum,
+            scope="aggregate" if scope == "Overall" else "per_subject",
+            lab_periods=lab_periods,
+            condonation_minimum_pct=condonation_minimum,
+            condonation_fee_inr=fee,
+            od_enabled=od_enabled,
+        )
+    except ValidationError as error:
+        for issue in error.errors(include_input=False, include_url=False):
+            if issue["loc"][:1] == ("thresholds",):
+                threshold_error.error("Enter a percentage from 0 to 100 with up to two decimals.")
+            elif allow_condonation:
+                condonation_error.error(
+                    "Enter a condonation percentage from 0 to 100 with up to two decimals, below "
+                    "the normal minimum."
+                )
+        return None
+
+
+def _render_rules(state: BackupState | None, choices: dict[str, RulePack]) -> RulePack | None:
+    st.header("1. Rules")
+    active = state.rule_pack if state else st.session_state.get("custom_setup_rule")
+    labels = [*choices, _CUSTOM]
+    initial = next(
+        (label for label, rule in choices.items() if active and rule.id == active.id),
+        _CUSTOM if active else _STANLEY,
+    )
+    selection = st.selectbox(
+        "College rules", labels, index=labels.index(initial), key=widget_key("rules", "choice")
+    )
+    if selection == _CUSTOM:
+        rule = active if active and active.status == "custom" else None
+        custom = _custom_form(rule)
+        if custom is not None:
+            if state:
+                _save_rule(state, custom)
+            st.session_state.custom_setup_rule = custom
+            st.rerun()
+    else:
+        rule = choices[selection]
+
+    st.subheader("Not yet confirmed")
+    if rule is None:
+        st.caption("Enter your college's rules to see which details need confirmation.")
+    else:
+        items = unverified_items(rule)
+        for item in items:
+            st.text(f"• {item}")
+        if not items:
+            st.caption("No unconfirmed items are listed for these rules.")
+    if state and (
+        rule is None or (rule.scope, rule.counting.mode) != (active.scope, active.counting.mode)
+    ):
+        st.caption("Changing the attendance scope or counting unit clears the saved snapshot.")
+    if state and rule != active:
+        st.text(f"Currently in use · {active.label}")
+        if rule and st.button("Use these rules"):
+            _save_rule(state, rule)
+    return state.rule_pack if state else rule
+
+
+def _render_semester(state: BackupState | None, rule: RulePack | None) -> None:
+    st.header("2. Semester")
+    if rule is None:
+        st.info("Enter your college's rules first.")
+        return
+    semester = state.semester if state else None
+    key = widget_key("semester", "dates")
+    with st.form(key):
+        start = st.date_input("Start date", semester.start_date if semester else None)
+        start_error = st.empty()
+        end = st.date_input("End date", semester.end_date if semester else None)
+        end_error = st.empty()
+        cutoff = st.date_input("Exam cutoff", semester.exam_cutoff_date if semester else None)
+        cutoff_error = st.empty()
+        entered_holidays = st.text_area(
+            "Holidays (one YYYY-MM-DD date per line)",
+            "\n".join(day.isoformat() for day in semester.holidays) if semester else "",
+        )
+        holiday_error = st.empty()
+        submitted = st.form_submit_button("Save semester")
+    if not submitted:
+        return
+    if start is None:
+        start_error.error("Choose the first day of your semester.")
+    if end is None:
+        end_error.error("Choose the last day of your semester.")
+    if cutoff is None:
+        cutoff_error.error("Choose the exam cutoff given by your college.")
+    if start is None or end is None or cutoff is None:
+        return
+    if end < start:
+        end_error.error("Choose an end date on or after the start date.")
+        return
+    if not start <= cutoff <= end:
+        cutoff_error.error("Choose an exam cutoff between the start and end dates.")
+        return
+    try:
+        holidays = sorted(
+            {
+                date.fromisoformat(line.strip())
+                for line in entered_holidays.splitlines()
+                if line.strip()
+            }
+        )
+    except ValueError:
+        holiday_error.error("Enter each holiday as YYYY-MM-DD, for example 2026-12-25.")
+        return
+    if any(not start <= holiday <= end for holiday in holidays):
+        holiday_error.error("Enter holiday dates within the semester.")
+        return
+    if state and state.snapshot.quality != "unknown" and not start <= state.snapshot.as_of <= end:
+        start_error.error(
+            "The saved attendance date must be within the semester. "
+            "You can clear the snapshot in step 4."
+        )
+        return
+    updated = Semester(
+        id=semester.id if semester else uuid4().hex,
+        label=semester.label if semester else "My semester",
+        start_date=start,
+        end_date=end,
+        exam_cutoff_date=cutoff,
+        timezone=semester.timezone if semester else "Asia/Kolkata",
+        rule_pack_id=rule.id,
+        rule_pack_version=rule.version,
+        holidays=holidays,
+    )
+    if not state:
+        save_state(
+            empty_state(updated, rule), "Semester saved.", "semester", "timetable", "snapshot"
+        )
+        return
+    snapshot = state.snapshot
+    if not start <= snapshot.as_of <= end:
+        snapshot = unknown_snapshot(rule, start, state.timetable.subjects)
+    applicable = scheduled_record_keys(
+        updated, state.timetable, rule, (record.date for record in state.records)
+    )
+    records = [
+        record
+        for record in state.records
+        if (record.occurrence_id, record.date, record.subject_id) in applicable
+    ]
+    save_state(
+        state.model_copy(update={"semester": updated, "snapshot": snapshot, "records": records}),
+        "Semester saved.",
+        "semester",
+        "snapshot",
+        "cancellations",
+    )
+
+
+def _set_backup_downloaded(exported_at: datetime) -> None:
+    st.session_state.backup_downloaded_at = exported_at
+
+
+def _render_backup(state: BackupState | None) -> None:
+    st.subheader("Backup")
+    st.caption("Refreshing the page loses unsaved changes. Download a backup to keep your setup.")
+    if state:
+        exported_at = datetime.now(UTC)
+        try:
+            data = export_backup(state.model_copy(update={"exported_at": exported_at}))
+        except ValueError as error:
+            st.error(str(error))
+        else:
+            st.download_button(
+                "Download my backup",
+                data,
+                file_name="my.chhutti-backup.json",
+                mime="application/json",
+                on_click=_set_backup_downloaded,
+                args=(exported_at,),
+            )
+        downloaded = st.session_state.get("backup_downloaded_at")
+        if downloaded:
+            local = downloaded.astimezone(ZoneInfo("Asia/Kolkata"))
+            st.caption(f"Last download requested {local:%d %b %Y, %H:%M} IST")
+    uploaded = st.file_uploader("Load my backup", type="json", key=widget_key("backup", "upload"))
+    if uploaded is not None and st.button("Restore backup"):
+        try:
+            restored = import_backup(uploaded.getvalue())
+        except ValueError as error:
+            st.error(str(error))
+        else:
+            st.session_state.pop("custom_setup_rule", None)
+            save_state(restored, "Backup loaded.", *_ALL_SECTIONS)
+
+
+def render_setup(rule_dir: Path) -> None:
+    """Render the complete setup and snapshot update flow."""
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    choices = {
+        _STANLEY: load_rule_pack(rule_dir / "stanley-ou-2023.yaml"),
+        _EXAMPLE: load_rule_pack(rule_dir / "per-subject-example.yaml"),
+    }
+    state = st.session_state.get("setup_state")
+    st.title("Chhutti")
+    st.caption("Your data stays in this browser session; nothing is stored on a server.")
+    notice = st.session_state.pop("setup_notice", None)
+    if notice:
+        st.success(notice)
+    if st.button("Try with sample data"):
+        st.session_state.pop("custom_setup_rule", None)
+        save_state(
+            stanley_sample(choices[_STANLEY], today),
+            "Loaded a made-up Stanley semester.",
+            *_ALL_SECTIONS,
+        )
+    if state:
+        st.text(state.semester.label)
+
+    rule = _render_rules(state, choices)
+    _render_semester(state, rule)
+    render_timetable(state, rule)
+    render_snapshot(state, today)
+    render_cancellations(state, today)
+    _render_backup(state)
