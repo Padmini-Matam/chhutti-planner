@@ -1,4 +1,4 @@
-﻿# AGENTS.md
+# AGENTS.md
 
 ## Project
 
@@ -58,6 +58,7 @@ ruff format .
 - Use conventional commit messages: `feat:`, `fix:`, `test:`, or `docs:`.
 - CI must pass before merging.
 - Update `docs/CODEX_LOG.md` after each Codex session.
+- Only append to docs/CODEX_LOG.md; never delete or rewrite existing rows. Always record the exact model name and effort.
 
 ## Review guidelines
 
