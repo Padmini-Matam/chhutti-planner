@@ -28,3 +28,4 @@
 | 10 Dec | Review | App (Code Review) | GPT-6.2-Sol | High | Deep review PR #16 | 2 P1, 3 P2, 1 P3 | P3: Codex had deleted 6 log rows; restored |
 | 10 Dec | Build | App | GPT-6.2-Sol | High | Fix PR #16 findings | 163 tests pass | Log restored from main; append-only rule added to AGENTS.md |
 | 10 Dec | Review | GitHub (cloud) | Codex code review | — | @codex review on PR #16 | 1 P1 (same as app review); re-review clean | Two independent reviewers found the same bug |
+| 10 Dec | Build P6 | App | gpt-6.2-sol | Medium | Implement issue #7 JSON backups and timetable sharing | Added versioned backups, validated timetable previews, and record reconciliation on replacement. Both Ruff checks and all 184 tests passed. | Backup state carries the supplied export timestamp. Timetable shares use the semester calendar and recurring slots. |
