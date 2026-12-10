@@ -6,7 +6,7 @@ from datetime import date
 from decimal import Context, Decimal
 from fractions import Fraction
 
-from chhutti.engine.ledger import LedgerBucket, LedgerResult
+from chhutti.engine.ledger import LedgerBucket, LedgerResult, od_day_cap
 from chhutti.engine.models import (
     BucketResult,
     CalculationTrace,
@@ -36,11 +36,7 @@ def _od_policy(ledger: LedgerResult, rules: RulePack, teaching_day_cap: int | No
         warnings.append("Unapproved OD is counted as absence pending approval.")
     policy = rules.od
     weeks = policy.max_weeks_per_semester
-    cap = None
-    if weeks is not None:
-        cap = weeks * 7 if policy.cap_basis == "calendar_days" else teaching_day_cap
-        if weeks == 0:
-            cap = 0
+    cap = od_day_cap(policy, teaching_day_cap)
 
     opening_days = ledger.opening_od_days_used
     approved_days = (opening_days or 0) + len(approved)

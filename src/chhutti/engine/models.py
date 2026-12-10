@@ -320,10 +320,10 @@ class LeavePlan(StrictModel):
     @model_validator(mode="after")
     def check_dates(self) -> "LeavePlan":
         """Require ordered dates and no overlap between attendance and leave."""
-        if self.start_date > self.end_date or (
-            self.horizon_date is not None and self.horizon_date < self.end_date
-        ):
-            raise ValueError("leave dates or horizon are reversed")
+        if self.start_date > self.end_date:
+            raise ValueError("leave dates are reversed")
+        if self.horizon_date is not None and self.horizon_date < self.start_date:
+            raise ValueError("forecast horizon is before start_date")
         if self.attend_until_date is not None and self.attend_until_date >= self.start_date:
             raise ValueError("attend_until_date must be before start_date")
         return self
@@ -405,7 +405,7 @@ class TimelinePoint(StrictModel):
 
 
 class MissedOccurrence(StrictModel):
-    """A class missed in a proposed leave plan."""
+    """A scheduled class the forecast assumes the student misses."""
 
     occurrence_id: str
     date: date
@@ -424,7 +424,7 @@ class BucketChange(StrictModel):
 
 
 class RecoveryRequirement(StrictModel):
-    """Additional attended periods needed at the exact configured threshold."""
+    """Additional attended periods at the exact threshold or rounded 100% target."""
 
     bucket_id: str
     required_periods: int | None = Field(ge=0)
@@ -455,6 +455,7 @@ class SimulationResult(StrictModel):
     baseline: DashboardResult
     projected: DashboardResult
     missed_occurrences: list[MissedOccurrence] = Field(default_factory=list)
+    pre_leave_missed_occurrences: list[MissedOccurrence] = Field(default_factory=list)
     bucket_changes: list[BucketChange] = Field(default_factory=list)
     timeline: list[TimelinePoint] = Field(default_factory=list)
     recovery_date: date | None = None

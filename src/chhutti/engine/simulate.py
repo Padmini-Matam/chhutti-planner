@@ -1,16 +1,15 @@
 """Forecast leave and find recovery on the weighted teaching schedule."""
 
-from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from dataclasses import replace
 from datetime import date
 from fractions import Fraction
 from itertools import groupby
 from math import ceil
 
 from chhutti.engine.calculate import calculate_dashboard, passes_threshold
-from chhutti.engine.ledger import LedgerResult
+from chhutti.engine.ledger import LedgerResult, apply_attendance_records, od_day_cap
 from chhutti.engine.models import (
+    AttendanceRecord,
     BucketChange,
     BucketResult,
     CalculationTrace,
@@ -26,7 +25,10 @@ from chhutti.engine.models import (
 from chhutti.engine.rules import round_for_eligibility
 from chhutti.engine.schedule import Occurrence
 
-_FORECAST = "Assumes attendance at every scheduled class outside the inclusive leave dates."
+_FORECAST = "Assumes attendance at scheduled classes unless marked as missed in the forecast."
+_PRE_LEAVE = "Classes after attend-until and before the start of leave are counted as missed."
+_OD_OVER_CAP = "Planned OD dates beyond the confirmed semester cap are counted as missed."
+_OD_CONDITIONAL = "Approved OD exclusions are provisional until the OD cap basis is confirmed."
 _WORST_CASE = "Uses the worst-case feasible attendance estimate."
 
 
@@ -61,45 +63,65 @@ def _upcoming(
     return upcoming
 
 
-def _project_ledger(
+def _forecast_records(
     ledger: LedgerResult,
-    upcoming: Iterable[Occurrence],
-    missed_ids: set[str],
-    through: date,
+    upcoming: Sequence[Occurrence],
+    leave_ids: set[str],
+    pre_leave_ids: set[str],
+    plan: LeavePlan,
     rules: RulePack,
-) -> tuple[LedgerResult, dict[str | None, tuple[int, int]]]:
-    additions: defaultdict[str | None, tuple[int, int]] = defaultdict(lambda: (0, 0))
+    teaching_day_cap: int | None,
+) -> tuple[list[tuple[Occurrence, AttendanceRecord]], bool]:
+    cap = od_day_cap(rules.od, teaching_day_cap) if rules.od.cap_basis_confirmed else None
+    approved_dates = set(ledger.approved_od_dates)
+    opening_days = ledger.opening_od_days_used or 0
+    records = []
+    over_cap = False
     for item in upcoming:
-        if item.date > through:
-            break
-        key = item.subject_id if rules.scope == "per_subject" else None
-        a, t = additions[key]
-        additions[key] = (
-            a + (0 if item.occurrence_id in missed_ids else item.weight),
-            t + item.weight,
+        on_leave = item.occurrence_id in leave_ids
+        status = "absent" if on_leave or item.occurrence_id in pre_leave_ids else "present"
+        if on_leave and plan.leave_type == "od":
+            status = "od"
+            if (
+                cap is not None
+                and plan.approved
+                and rules.od.enabled
+                and item.date not in approved_dates
+            ):
+                if opening_days + len(approved_dates) >= cap:
+                    status = "absent"
+                    over_cap = True
+                else:
+                    approved_dates.add(item.date)
+        records.append(
+            (
+                item,
+                AttendanceRecord(
+                    occurrence_id=item.occurrence_id,
+                    date=item.date,
+                    subject_id=item.subject_id,
+                    status=status,
+                    approved=status == "od" and plan.approved,
+                ),
+            )
         )
-    buckets = tuple(
-        replace(
-            bucket,
-            record_attended_periods=bucket.record_attended_periods
-            + additions[bucket.subject_id][0],
-            record_counted_periods=bucket.record_counted_periods + additions[bucket.subject_id][1],
-        )
-        for bucket in ledger.buckets
-    )
-    return replace(ledger, evaluated_at=through, buckets=buckets), additions
+    return records, over_cap
 
 
 def _bucket_change(
-    before: BucketResult, after: BucketResult, additions: tuple[int, int], rules: RulePack
+    before: BucketResult,
+    after: BucketResult,
+    additions: tuple[int, int, int],
+    rules: RulePack,
+    forecast_assumptions: Sequence[str],
 ) -> BucketChange:
-    a, t = additions
+    a, t, excluded_od = additions
     digits = rules.rounding.display_digits
     change = None
     if before.A is not None and before.T and after.A is not None and after.T:
         delta = 100 * (Fraction(after.A, after.T) - Fraction(before.A, before.T))
         change = round_for_eligibility(delta, "half_up", digits)
-    assumptions = [_FORECAST]
+    assumptions = list(forecast_assumptions)
     if after.quality == "estimate":
         assumptions.append(_WORST_CASE)
     traces = [
@@ -125,8 +147,12 @@ def _bucket_change(
             (
                 "counted_periods",
                 t,
-                "Sum of all future weights",
-                {"attended_weight": a, "missed_weight": t - a},
+                "Sum of attended and counted missed future weights",
+                {
+                    "attended_weight": a,
+                    "counted_missed_weight": t - a,
+                    "excluded_od_weight": excluded_od,
+                },
                 "weighted periods",
                 "counting.mode",
             ),
@@ -152,8 +178,10 @@ def _bucket_change(
             trace.formula = "Baseline attended periods + attended future weights"
             trace.inputs.update(baseline_A=before.A, attended_future_weight=a)
         elif trace.metric == "T":
-            trace.formula = "Baseline counted periods + all future weights"
-            trace.inputs.update(baseline_T=before.T, counted_future_weight=t)
+            trace.formula = "Baseline counted periods + counted future weights"
+            trace.inputs.update(
+                baseline_T=before.T, counted_future_weight=t, excluded_future_od_weight=excluded_od
+            )
     return BucketChange(
         bucket_id=after.bucket_id,
         attended_periods=a,
@@ -169,11 +197,26 @@ def _requirement(
     a, t = totals
     p = Fraction(bucket.threshold_pct) / 100
     periods = None
-    formula = "max(0, ceil((p*T - A) / (1 - p))) for p < 1"
+    formula = "max(0, ceil((p*T - A) / (1 - p))) for a nonempty history and p < 1"
+    assumptions = ["Period targets below 100% use the exact threshold."]
+    inputs = {"A": a, "T": t, "threshold_pct": bucket.threshold_pct, "as_of": basis}
     if a is None or t is None:
         formula = "Additional periods are unknown without opening attendance totals."
+    elif t == 0:
+        periods = 1
+        formula = "One attended period makes the first counted ratio 1/1."
     elif p < 1:
         periods = max(0, ceil((p * t - a) / (1 - p)))
+    elif rules.rounding.eligibility in ("half_up", "ceil"):
+        scale = 100 * 10**rules.rounding.digits
+        if rules.rounding.eligibility == "half_up":
+            scale *= 2
+            periods = max(0, scale * (t - a) - t)
+            formula = "max(0, 2 * 100 * 10^digits * (T - A) - T) for half-up rounding to 100%"
+        else:
+            periods = max(0, scale * (t - a) - t + 1)
+            formula = "max(0, 100 * 10^digits * (T - A) - T + 1) for ceiling rounding to 100%"
+        inputs["digits"] = rules.rounding.digits
     elif a < t:
         formula = "No finite number of attended periods can make A = T after an absence."
     else:
@@ -187,15 +230,12 @@ def _requirement(
             value=periods,
             formula=formula,
             units="weighted periods",
-            inputs={"A": a, "T": t, "threshold_pct": bucket.threshold_pct, "as_of": basis},
+            inputs=inputs,
             source=f"{rules.id} v{rules.version}, attendance ledger and schedule",
             rule_path=next(
                 trace.rule_path for trace in bucket.traces if trace.metric == "threshold_pct"
             ),
-            assumptions=[
-                "Period targets use the exact threshold. Recovery dates use eligibility rounding.",
-                *([_WORST_CASE] if bucket.quality == "estimate" else []),
-            ],
+            assumptions=[*assumptions, *([_WORST_CASE] if bucket.quality == "estimate" else [])],
         ),
     )
 
@@ -227,16 +267,7 @@ def _recover(
     walked = []
     status = "not before cutoff" if ends_at_cutoff else "not before horizon"
     reason = "The remaining schedule does not reach every normal threshold by the end date."
-    if any(
-        bucket.threshold_pct == 100
-        and bucket.A is not None
-        and bucket.T is not None
-        and bucket.A < bucket.T
-        for bucket in buckets
-    ):
-        status = "impossible"
-        reason = "A 100% recovery target requires zero counted absences."
-    elif not buckets or any(a is None or t is None for a, t in totals.values()):
+    if not buckets or any(a is None or t is None for a, t in totals.values()):
         status = "unknown"
         reason = "Opening attendance is missing for an enforced bucket."
     elif start.evaluated_at <= through:
@@ -258,6 +289,19 @@ def _recover(
                     break
             else:
                 basis = through
+                if any(
+                    thresholds[key] == 100
+                    and a is not None
+                    and t is not None
+                    and a < t
+                    and not passes_threshold(a, t, thresholds[key], rules)
+                    for key, (a, t) in totals.items()
+                ):
+                    status = "impossible"
+                    reason = (
+                        "Even attending every remaining class cannot meet the 100% threshold "
+                        "under the eligibility rounding rule by the end date."
+                    )
     if _WORST_CASE in assumptions:
         reason += f" {_WORST_CASE}"
     requirements_totals = initial if basis == start.evaluated_at else totals
@@ -316,6 +360,18 @@ def recovery_date(
     return _recover(start, upcoming, rule_pack, exam_cutoff_date, ends_at_cutoff=True)
 
 
+def _missed_occurrences(items: Sequence[Occurrence]) -> list[MissedOccurrence]:
+    return [
+        MissedOccurrence(
+            occurrence_id=item.occurrence_id,
+            date=item.date,
+            subject_id=item.subject_id,
+            periods=item.weight,
+        )
+        for item in items
+    ]
+
+
 def simulate_leave(
     ledger: LedgerResult,
     schedule: Iterable[Occurrence],
@@ -331,9 +387,9 @@ def simulate_leave(
     """Compare today's ledger to a leave forecast and check recovery after leave.
 
     A ledger covers its evaluation date, so only later dates can be forecast.
-    Attend-until confirms attendance before leave. All classes outside leave are
-    attended through the selected horizon, which defaults to and is capped at
-    the exam cutoff. All leave classes count as absences.
+    Classes after attend-until and before leave are counted as missed. The keyword
+    argument takes precedence over the plan's attend-until date. Attendance resumes
+    after leave through the horizon. Approved OD can reduce counted periods.
     """
     if leave_plan.start_date <= evaluation_date:
         raise ValueError("leave must start after the ledger evaluation date")
@@ -343,15 +399,13 @@ def simulate_leave(
     for attend_until in (leave_plan.attend_until_date, attend_until_date):
         if attend_until is not None and attend_until >= leave_plan.start_date:
             raise ValueError("attend_until_date must be before start_date")
+    attend_until = attend_until_date or leave_plan.attend_until_date
     horizon = min(leave_plan.horizon_date or exam_cutoff_date, exam_cutoff_date)
+    if horizon < min(leave_plan.end_date, exam_cutoff_date):
+        raise ValueError("forecast horizon must cover leave through the exam cutoff")
     upcoming = _upcoming(
         ledger, schedule, rule_pack, evaluation_date, exam_cutoff_date, horizon, subjects
     )
-    missed = [
-        item for item in upcoming if leave_plan.start_date <= item.date <= leave_plan.end_date
-    ]
-    missed_ids = {item.occurrence_id for item in missed}
-    projected_ledger, additions = _project_ledger(ledger, upcoming, missed_ids, horizon, rule_pack)
 
     def dashboard(state: LedgerResult) -> DashboardResult:
         return calculate_dashboard(
@@ -362,22 +416,61 @@ def simulate_leave(
             od_cap_teaching_days=od_cap_teaching_days,
         )
 
-    baseline, projected = dashboard(ledger), dashboard(projected_ledger)
+    baseline = dashboard(ledger)
+    missed = [
+        item for item in upcoming if leave_plan.start_date <= item.date <= leave_plan.end_date
+    ]
+    pre_leave_missed = [
+        item
+        for item in upcoming
+        if attend_until is not None and attend_until < item.date < leave_plan.start_date
+    ]
+    records, over_cap = _forecast_records(
+        ledger,
+        upcoming,
+        {item.occurrence_id for item in missed},
+        {item.occurrence_id for item in pre_leave_missed},
+        leave_plan,
+        rule_pack,
+        od_cap_teaching_days,
+    )
+    projected_ledger = apply_attendance_records(ledger, records, rule_pack, horizon)
+    warnings = [_FORECAST]
+    if pre_leave_missed:
+        warnings.append(_PRE_LEAVE)
+    if over_cap:
+        warnings.append(_OD_OVER_CAP)
+    conditional_od = (
+        not rule_pack.od.cap_basis_confirmed
+        and projected_ledger.approved_od_dates != ledger.approved_od_dates
+    )
+    if conditional_od:
+        warnings.append(_OD_CONDITIONAL)
+
+    projected = dashboard(projected_ledger)
+    opening = {bucket.subject_id: bucket for bucket in ledger.buckets}
+    additions = {}
+    for bucket in projected_ledger.buckets:
+        prior = opening.get(bucket.subject_id)
+        additions[bucket.subject_id] = (
+            bucket.record_attended_periods - (prior.record_attended_periods if prior else 0),
+            bucket.record_counted_periods - (prior.record_counted_periods if prior else 0),
+            bucket.record_od_periods - (prior.record_od_periods if prior else 0),
+        )
     changes = [
         _bucket_change(
             before,
             after,
-            additions[None if rule_pack.scope == "aggregate" else after.bucket_id],
+            additions.get(None if rule_pack.scope == "aggregate" else after.bucket_id, (0, 0, 0)),
             rule_pack,
+            warnings,
         )
         for before, after in zip(baseline.buckets, projected.buckets, strict=True)
     ]
     leave_end = min(leave_plan.end_date, horizon)
     post_leave = projected
     if leave_end < horizon:
-        post_leave = dashboard(
-            _project_ledger(ledger, upcoming, missed_ids, leave_end, rule_pack)[0]
-        )
+        post_leave = dashboard(apply_attendance_records(ledger, records, rule_pack, leave_end))
     recovery = _recover(
         post_leave,
         [item for item in upcoming if item.date > leave_end],
@@ -385,21 +478,16 @@ def simulate_leave(
         horizon,
         ends_at_cutoff=horizon == exam_cutoff_date,
     )
-    warnings = [_FORECAST]
+    if conditional_od:
+        recovery.reason += f" {_OD_CONDITIONAL}"
+        recovery.trace.assumptions.append(_OD_CONDITIONAL)
     if any(bucket.quality == "estimate" for bucket in projected.buckets):
         warnings.append(_WORST_CASE)
     return SimulationResult(
         baseline=baseline,
         projected=projected,
-        missed_occurrences=[
-            MissedOccurrence(
-                occurrence_id=item.occurrence_id,
-                date=item.date,
-                subject_id=item.subject_id,
-                periods=item.weight,
-            )
-            for item in missed
-        ],
+        missed_occurrences=_missed_occurrences(missed),
+        pre_leave_missed_occurrences=_missed_occurrences(pre_leave_missed),
         bucket_changes=changes,
         recovery_date=recovery.date,
         recovery_reason=recovery.reason,
@@ -420,6 +508,6 @@ def simulate_leave(
                 rule_path="counting.mode",
                 source=f"{rule_pack.id} v{rule_pack.version} and schedule",
             )
-            for item in missed
+            for item in [*pre_leave_missed, *missed]
         ],
     )

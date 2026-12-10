@@ -35,13 +35,16 @@ SUBJECTS = [
 ]
 
 
-def totals(rules: RulePack, attended: int, counted: int) -> LedgerResult:
+def totals(
+    rules: RulePack, attended: int, counted: int, *, od_days_used: int | None = None
+) -> LedgerResult:
     snapshot = AttendanceSnapshot(
         as_of=AS_OF,
         scope="aggregate",
         quality="exact",
         source="synthetic",
         buckets=[AttendanceBucket(attended_periods=attended, counted_periods=counted)],
+        od_days_used=od_days_used,
     )
     return build_ledger(snapshot, (), (), rules, AS_OF)
 
@@ -78,10 +81,29 @@ def test_leave_may_extend_past_an_exclusive_cutoff() -> None:
         simulate_leave(ledger, SCHEDULE, rules, leave(WEDNESDAY, THURSDAY), AS_OF, WEDNESDAY)
 
 
+@pytest.mark.parametrize("inclusive", [True, False])
+def test_explicit_cutoff_horizon_matches_default(inclusive: bool) -> None:
+    rules = AGGREGATE.model_copy(
+        update={"cutoff": AGGREGATE.cutoff.model_copy(update={"inclusive": inclusive})}
+    )
+    ledger = totals(rules, 75, 100)
+    schedule = [*SCHEDULE, Occurrence("m17", THURSDAY, "maths", "theory", 1, "weekly")]
+    default = leave(TUESDAY, THURSDAY)
+    explicit = LeavePlan(**(default.model_dump() | {"horizon_date": WEDNESDAY}))
+    expected = simulate_leave(ledger, schedule, rules, default, AS_OF, WEDNESDAY)
+    result = simulate_leave(ledger, schedule, rules, explicit, AS_OF, WEDNESDAY)
+    assert result == expected
+    assert [item.date for item in result.missed_occurrences] == (
+        [TUESDAY, WEDNESDAY] if inclusive else [TUESDAY]
+    )
+
+
 def test_recovery_can_start_with_known_zero_history() -> None:
     result = recovery_date(totals(AGGREGATE, 0, 0), SCHEDULE, AGGREGATE, AS_OF, WEDNESDAY)
     assert result.status == "found" and result.date == MONDAY
     assert result.trace.inputs["ending_totals"] == {"aggregate": (1, 1)}
+    (requirement,) = result.requirements
+    assert requirement.required_periods == requirement.trace.value == 1
 
 
 def test_passing_baseline_has_no_recovery_date() -> None:
@@ -97,6 +119,22 @@ def test_hundred_percent_with_an_absence_is_impossible() -> None:
     (requirement,) = result.requirements
     assert requirement.required_periods is None
     assert "No finite number" in requirement.trace.formula
+
+
+@pytest.mark.parametrize(
+    ("attended", "counted", "status", "expected_date", "periods"),
+    [(198, 199, "found", MONDAY, 1), (199, 200, "already passing", None, 0)],
+)
+def test_recovery_can_round_up_to_hundred_percent(
+    attended: int, counted: int, status: str, expected_date: date | None, periods: int
+) -> None:
+    rules = build_custom_rule_pack(minimum_pct=100, scope="aggregate", lab_periods=3)
+    rules.rounding.eligibility = "half_up"
+    rules.rounding.digits = 0
+    result = recovery_date(totals(rules, attended, counted), SCHEDULE, rules, AS_OF, MONDAY)
+    assert result.status == status and result.date == expected_date
+    assert result.trace.inputs["ending_totals"] == {"aggregate": (199, 200)}
+    assert result.requirements[0].required_periods == periods
 
 
 def test_recovery_obeys_eligibility_rounding() -> None:
@@ -190,3 +228,57 @@ def test_unknown_history_stays_unknown_with_future_attendance() -> None:
     assert result.bucket_changes[0].percentage_points is None
     assert result.recovery is not None and result.recovery.status == "unknown"
     assert result.recovery.requirements[0].required_periods is None
+
+
+@pytest.mark.parametrize(
+    ("enabled", "approved", "confirmed", "days_used", "counted", "status"),
+    [
+        (True, True, True, 6, 100, "compliant"),
+        (True, True, False, 6, 100, "conditional"),
+        (True, True, True, 7, 103, "below_minimum"),
+        (True, False, True, 6, 103, "conditional"),
+        (False, True, True, 6, 103, "below_minimum"),
+    ],
+)
+def test_od_leave_uses_ledger_exclusion_and_cap_rules(
+    enabled: bool, approved: bool, confirmed: bool, days_used: int, counted: int, status: str
+) -> None:
+    rules = build_custom_rule_pack(
+        minimum_pct=75, scope="aggregate", lab_periods=3, od_enabled=enabled
+    )
+    rules.od.max_weeks_per_semester = 1
+    rules.od.cap_basis_confirmed = confirmed
+    ledger = totals(rules, 75, 100, od_days_used=days_used)
+    plan = LeavePlan(
+        id="od", start_date=TUESDAY, end_date=TUESDAY, leave_type="od", approved=approved
+    )
+    result = simulate_leave(ledger, SCHEDULE[1:2], rules, plan, AS_OF, TUESDAY)
+    (bucket,) = result.projected.buckets
+    assert (bucket.A, bucket.T, result.projected.overall_status) == (75, counted, status)
+    assert result.missed_occurrences[0].periods == 3
+    trace = next(trace for trace in bucket.traces if trace.metric == "T")
+    assert trace.inputs["excluded_future_od_weight"] == 103 - counted
+    if enabled and approved and not confirmed:
+        assert bucket.status_reason == "compliant if the OD cap is confirmed"
+        assert "provisional" in result.recovery_reason
+    if enabled and approved and confirmed and days_used == 7:
+        assert any("beyond the confirmed semester cap" in warning for warning in result.warnings)
+
+
+def test_od_cap_counts_distinct_teaching_days() -> None:
+    rules = build_custom_rule_pack(
+        minimum_pct=75, scope="aggregate", lab_periods=3, od_enabled=True
+    )
+    rules.od.max_weeks_per_semester = 1
+    rules.od.cap_basis = "teaching_days"
+    rules.od.cap_basis_confirmed = True
+    ledger = totals(rules, 75, 100, od_days_used=0)
+    plan = LeavePlan(
+        id="od", start_date=TUESDAY, end_date=WEDNESDAY, leave_type="od", approved=True
+    )
+    schedule = [*SCHEDULE[1:], Occurrence("m15", TUESDAY, "maths", "theory", 1, "weekly")]
+    result = simulate_leave(ledger, schedule, rules, plan, AS_OF, WEDNESDAY, od_cap_teaching_days=1)
+    (bucket,) = result.projected.buckets
+    assert (bucket.A, bucket.T) == (75, 101)
+    trace = next(trace for trace in bucket.traces if trace.metric == "T")
+    assert trace.inputs["excluded_future_od_weight"] == 4

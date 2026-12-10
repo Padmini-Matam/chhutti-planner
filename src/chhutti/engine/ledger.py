@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from fractions import Fraction
 from typing import Literal
@@ -11,6 +11,7 @@ from chhutti.engine.models import (
     AttendanceBucket,
     AttendanceRecord,
     AttendanceSnapshot,
+    ODRules,
     PeriodRange,
     RulePack,
 )
@@ -163,6 +164,88 @@ class _RecordTotals:
     unapproved_od: int = 0
 
 
+def od_day_cap(rules: ODRules, teaching_day_cap: int | None) -> int | None:
+    """Resolve the configured semester cap in days when its size is known."""
+    weeks = rules.max_weeks_per_semester
+    if weeks is None or weeks == 0:
+        return weeks
+    return weeks * 7 if rules.cap_basis == "calendar_days" else teaching_day_cap
+
+
+def apply_attendance_records(
+    ledger: LedgerResult,
+    records: Iterable[tuple[Occurrence, AttendanceRecord]],
+    rule_pack: RulePack,
+    through: date,
+) -> LedgerResult:
+    """Add matched, distinct occurrence records after the ledger date through a later date."""
+    totals: defaultdict[str | None, _RecordTotals] = defaultdict(_RecordTotals)
+    approved_od_dates = set(ledger.approved_od_dates)
+    unapproved_od_dates = set(ledger.unapproved_od_dates)
+    conditional_od_records = ledger.conditional_od_records
+    warnings = set(ledger.warnings)
+    for occurrence, record in records:
+        if not ledger.evaluated_at < occurrence.date <= through:
+            continue
+        bucket_id = occurrence.subject_id if rule_pack.scope == "per_subject" else None
+        bucket = totals[bucket_id]
+        weight = occurrence.weight
+        if record.status == "unknown":
+            bucket.unknown += 1
+            bucket.unknown_periods += weight
+        elif record.status == "od" and record.approved and rule_pack.od.enabled:
+            bucket.od += weight
+            approved_od_dates.add(occurrence.date)
+        elif record.status != "cancelled":
+            bucket.counted += weight
+            if record.status == "present":
+                bucket.attended += weight
+            elif record.status == "od":
+                if not rule_pack.od.enabled:
+                    warnings.add("OD is not recognised by this rule pack.")
+                else:
+                    conditional_od_records += 1
+                    bucket.unapproved_od += weight
+                    unapproved_od_dates.add(occurrence.date)
+
+    buckets = list(ledger.buckets)
+    existing_subjects = {bucket.subject_id for bucket in buckets}
+    buckets.extend(
+        LedgerBucket(subject_id, "unknown", None, 0, 0, 0, 0)
+        for subject_id in totals
+        if subject_id not in existing_subjects
+    )
+    updated_buckets = []
+    for bucket in buckets:
+        changes = totals[bucket.subject_id]
+        quality = "estimate" if bucket.quality == "exact" and changes.unknown else bucket.quality
+        updated_buckets.append(
+            replace(
+                bucket,
+                quality=quality,
+                record_attended_periods=bucket.record_attended_periods + changes.attended,
+                record_counted_periods=bucket.record_counted_periods + changes.counted,
+                record_od_periods=bucket.record_od_periods + changes.od,
+                unknown_records=bucket.unknown_records + changes.unknown,
+                unknown_periods=bucket.unknown_periods + changes.unknown_periods,
+                unapproved_od_periods=bucket.unapproved_od_periods + changes.unapproved_od,
+            )
+        )
+    quality = ledger.quality
+    if quality == "exact" and any(bucket.unknown_records for bucket in updated_buckets):
+        quality = "estimate"
+    return replace(
+        ledger,
+        evaluated_at=through,
+        quality=quality,
+        buckets=tuple(updated_buckets),
+        approved_od_dates=frozenset(approved_od_dates),
+        unapproved_od_dates=frozenset(unapproved_od_dates),
+        conditional_od_records=conditional_od_records,
+        warnings=tuple(sorted(warnings)),
+    )
+
+
 def _best_opening_totals(bucket: AttendanceBucket) -> tuple[int, int] | None:
     attended_range, counted_range = bucket.attended_range, bucket.counted_range
     if attended_range is not None and counted_range is not None:
@@ -237,12 +320,8 @@ def build_ledger(
         by_subject = {bucket.subject_id: bucket for bucket in snapshot.buckets}
         openings = {subject_id: by_subject.get(subject_id) for subject_id in sorted(subjects)}
 
-    totals: defaultdict[str | None, _RecordTotals] = defaultdict(_RecordTotals)
+    matched_records = []
     seen: set[str] = set()
-    approved_od_dates: set[date] = set()
-    unapproved_od_dates: set[date] = set()
-    conditional_od_records = 0
-    warnings: set[str] = set()
     for record in records:
         occurrence_id = record.occurrence_id
         if occurrence_id in seen:
@@ -255,41 +334,16 @@ def build_ledger(
             raise ValueError(f"unknown occurrence ID: {occurrence_id}")
         if record.date != occurrence.date or record.subject_id != occurrence.subject_id:
             raise ValueError(f"record date or subject does not match occurrence: {occurrence_id}")
-        if not snapshot.as_of < occurrence.date <= evaluation_date:
-            continue
-
-        bucket_id = occurrence.subject_id if rule_pack.scope == "per_subject" else None
-        bucket = totals[bucket_id]
-        weight = occurrence.weight
-        if record.status == "unknown":
-            bucket.unknown += 1
-            bucket.unknown_periods += weight
-        elif record.status == "od" and record.approved and rule_pack.od.enabled:
-            bucket.od += weight
-            approved_od_dates.add(occurrence.date)
-        elif record.status != "cancelled":
-            bucket.counted += weight
-            if record.status == "present":
-                bucket.attended += weight
-            elif record.status == "od":
-                if not rule_pack.od.enabled:
-                    warnings.add("OD is not recognised by this rule pack.")
-                else:
-                    conditional_od_records += 1
-                    bucket.unapproved_od += weight
-                    unapproved_od_dates.add(occurrence.date)
+        matched_records.append((occurrence, record))
 
     buckets = []
     for subject_id, opening in openings.items():
-        total = totals[subject_id]
         quality = "unknown"
         if opening_worst_case is not None or (
             opening is not None
             and (opening.attended_periods is not None or opening.attended_range is not None)
         ):
             quality = snapshot.quality
-            if quality == "exact" and total.unknown:
-                quality = "estimate"
         if opening is not None:
             opening = opening.model_copy(deep=True)
             if snapshot.quality == "exact":
@@ -299,26 +353,20 @@ def build_ledger(
                 subject_id,
                 quality,
                 opening,
-                total.attended,
-                total.counted,
-                total.od,
-                total.unknown,
-                total.unknown_periods,
+                0,
+                0,
+                0,
+                0,
                 opening_worst_case=opening_worst_case,
-                unapproved_od_periods=total.unapproved_od,
                 opening_best_case=opening_best_case,
             )
         )
-    quality = snapshot.quality
-    if quality == "exact" and any(bucket.unknown_records for bucket in buckets):
-        quality = "estimate"
-    return LedgerResult(
-        evaluation_date,
-        quality,
+    opening_ledger = LedgerResult(
+        snapshot.as_of,
+        snapshot.quality,
         tuple(buckets),
         snapshot.od_days_used,
-        frozenset(approved_od_dates),
-        conditional_od_records,
-        tuple(sorted(warnings)),
-        unapproved_od_dates=frozenset(unapproved_od_dates),
+        frozenset(),
+        0,
     )
+    return apply_attendance_records(opening_ledger, matched_records, rule_pack, evaluation_date)

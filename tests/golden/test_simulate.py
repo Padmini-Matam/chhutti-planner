@@ -159,6 +159,24 @@ def test_attend_until_then_leave(semester: tuple[RulePack, tuple[Occurrence, ...
     assert (projected.A, projected.T, projected.display_pct) == (67, 96, Decimal("69.79"))
     assert sum(item.periods for item in result.missed_occurrences) == 13
     assert result.projected.overall_status == "conditional"
+    assert not result.pre_leave_missed_occurrences
+
+    earlier_plan = leave(21, 31)
+    earlier_plan.attend_until_date = date(2026, 12, 16)
+    earlier = simulate_leave(opening(rules), schedule, rules, earlier_plan, AS_OF, CUTOFF)
+    (earlier_bucket,) = earlier.projected.buckets
+    assert (earlier_bucket.A, earlier_bucket.T, earlier_bucket.display_pct) == (
+        65,
+        96,
+        Decimal("67.71"),
+    )
+    assert earlier.missed_occurrences == result.missed_occurrences
+    assert [(item.date, item.periods) for item in earlier.pre_leave_missed_occurrences] == [
+        (date(2026, 12, 17), 1),
+        (date(2026, 12, 18), 1),
+    ]
+    assert [trace.value for trace in earlier.traces[:2]] == [1, 1]
+    assert any("after attend-until" in warning for warning in earlier.warnings)
 
 
 def test_first_recovery_date_without_leave(
