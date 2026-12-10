@@ -75,21 +75,30 @@ def scheduled_record_keys(
 def import_backup(data: bytes) -> BackupState:
     """Return fully validated state or raise ValueError without changing state."""
     state = read_json(data, kind=BACKUP_KIND, model=BackupState)
-    active_records = [
-        (index, record)
-        for index, record in enumerate(state.records)
-        if record.status != "cancelled"
-    ]
-    occurrences = scheduled_record_keys(
-        state.semester,
-        state.timetable,
-        state.rule_pack,
-        (record.date for _, record in active_records),
-    )
-    for index, record in active_records:
-        if (record.occurrence_id, record.date, record.subject_id) not in occurrences:
+    # Schedule IDs end in @YYYY-MM-DD. Expand by that date so even a record with
+    # the wrong date field can be checked against its actual occurrence.
+    dates: set[date] = set()
+    for record in state.records:
+        _, separator, day = record.occurrence_id.rpartition("@")
+        if separator:
+            try:
+                dates.add(date.fromisoformat(day))
+            except ValueError:
+                continue  # A malformed ID cannot appear in the expanded schedule.
+
+    occurrences = {
+        occurrence_id: (day, subject_id)
+        for occurrence_id, day, subject_id in scheduled_record_keys(
+            state.semester, state.timetable, state.rule_pack, dates
+        )
+    }
+    for index, record in enumerate(state.records):
+        occurrence = occurrences.get(record.occurrence_id)
+        if occurrence is None and record.status == "cancelled":
+            continue
+        if occurrence != (record.date, record.subject_id):
+            reason = "unknown occurrence ID" if occurrence is None else "date or subject mismatch"
             raise ValueError(
-                f"Invalid {BACKUP_KIND}: records.{index} does not match the schedule "
-                "(unknown occurrence ID or mismatched date or subject)"
+                f"Invalid {BACKUP_KIND}: records.{index} does not match the schedule: {reason}"
             )
     return state

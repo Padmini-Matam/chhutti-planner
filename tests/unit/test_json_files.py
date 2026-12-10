@@ -8,6 +8,8 @@ import pytest
 
 from chhutti.adapters._json import MAX_JSON_BYTES
 from chhutti.adapters.json_files import BackupState, export_backup, import_backup
+from chhutti.engine.ledger import build_ledger
+from chhutti.engine.schedule import expand_schedule
 
 
 def test_backup_round_trip(backup_state: BackupState) -> None:
@@ -87,16 +89,51 @@ def test_backup_rejects_present_record_that_does_not_match_schedule(
         import_backup(json.dumps(wire).encode())
 
 
-def test_backup_accepts_cancellation_for_an_unscheduled_occurrence(
-    backup_state: BackupState,
+@pytest.mark.parametrize(("field", "value"), [("date", "2026-09-14"), ("subject_id", "lab")])
+def test_backup_rejects_mismatched_cancellation_for_a_scheduled_occurrence(
+    backup_state: BackupState, field: str, value: str
 ) -> None:
     wire = json.loads(export_backup(backup_state))
     cancellation = wire["records"][0]
-    cancellation["occurrence_id"] = "removed-slot@2026-09-07"
+    assert cancellation["status"] == "cancelled"
+    cancellation[field] = value
+
+    with pytest.raises(ValueError, match=r"records\.0 .*date or subject"):
+        import_backup(json.dumps(wire).encode())
+
+
+@pytest.mark.parametrize(
+    ("occurrence_id", "day"),
+    [
+        ("monday-theory@2026-09-14", "2026-09-14"),
+        ("monday-theory@2026-09-21", "2026-09-21"),  # Holiday
+        ("removed-slot@2026-09-07", "2026-09-07"),
+        ("missing-occurrence", "2026-09-07"),
+    ],
+)
+def test_backup_with_accepted_cancellation_builds_a_ledger(
+    backup_state: BackupState, occurrence_id: str, day: str
+) -> None:
+    wire = json.loads(export_backup(backup_state))
+    cancellation = wire["records"][0]
+    cancellation.update(occurrence_id=occurrence_id, date=day)
 
     restored = import_backup(json.dumps(wire).encode())
 
     assert restored.records[0].model_dump(mode="json") == cancellation
+    semester = restored.semester
+    schedule = expand_schedule(
+        semester,
+        restored.timetable,
+        restored.rule_pack,
+        semester.start_date,
+        semester.exam_cutoff_date,
+    )
+    ledger = build_ledger(
+        restored.snapshot, restored.records, schedule, restored.rule_pack, semester.exam_cutoff_date
+    )
+    assert ledger.buckets[0].record_attended_periods == 3
+    assert ledger.buckets[0].record_counted_periods == 6
 
 
 def test_backup_size_limit(backup_state: BackupState) -> None:
