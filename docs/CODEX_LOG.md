@@ -1,4 +1,5 @@
-﻿| Date | Stage | Surface | Model | Effort | Prompt (short) | Result | What I corrected |
+﻿> Note: on 10 Dec, the 9 Dec rows were corrected once to record the real model and effort (they previously said "Codex" / "—"). Originals are in git history on `main` before PR #17. Since then this log is append-only.
+| Date | Stage | Surface | Model | Effort | Prompt (short) | Result | What I corrected |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 8 Dec | Understand | CLI | GPT-6-Luna | Medium | Draft problem statement, personas, interview questions, assumptions, rules table | 3 files created | Personas too thin; 2 hypothetical questions; no pass/fail criteria; theory and lab thresholds merged and no source column |
 | 8 Dec | Understand | CLI | GPT-6-Luna | Low | Revise understand doc per my review | All 5 requested changes made | None |
@@ -30,4 +31,5 @@
 | 10 Dec | Review | GitHub (cloud) | Codex code review | — | @codex review on PR #16 | 1 P1 (same as app review); re-review clean | Two independent reviewers found the same bug |
 | 10 Dec | Build P6 | App | gpt-6.2-sol | Medium | Implement issue #7 JSON backups and timetable sharing | Added versioned backups, validated timetable previews, and record reconciliation on replacement. Both Ruff checks and all 184 tests passed. | Backup state carries the supplied export timestamp. Timetable shares use the semester calendar and recurring slots. |
 | 10 Dec | Build P6 | App | gpt-6.2-sol | Medium | Fix six JSON sharing review findings | Added semester reset confirmation, reconciled attendance with timetable changes, validated backup records, enforced the shared JSON size limit, and normalized aware timestamps to UTC. Both Ruff checks and all 199 tests passed. | Kept legacy timetable shares readable and verified dashboard outcomes through the engine. |
-> Note: on 10 Dec, the 9 Dec rows were corrected once to record the real model and effort (they previously said "Codex" / "—"). Originals are in git history on `main` before PR #17. Since then this log is append-only.
+| 10 Dec | Review | GitHub (cloud) | Codex code review | — | @codex review on PR #17 | 1 P1 (log rows edited), 1 P2 (cancelled-record validation) | P1 partly accepted (one-time correction, note added); P2 fixed |
+
