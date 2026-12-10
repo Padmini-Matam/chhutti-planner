@@ -33,3 +33,6 @@
 | 10 Dec | Build P6 | App | gpt-6.2-sol | Medium | Fix six JSON sharing review findings | Added semester reset confirmation, reconciled attendance with timetable changes, validated backup records, enforced the shared JSON size limit, and normalized aware timestamps to UTC. Both Ruff checks and all 199 tests passed. | Kept legacy timetable shares readable and verified dashboard outcomes through the engine. |
 | 10 Dec | Review | GitHub (cloud) | Codex code review | — | @codex review on PR #17 | 1 P1 (log rows edited), 1 P2 (cancelled-record validation) | P1 partly accepted (one-time correction, note added); P2 fixed |
 
+| Date | Stage | Surface | Model | Effort | Prompt (short) | Result | What I corrected |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 Dec | Build P7 | App | gpt-6.2-sol | medium | Implement issue #8 setup and snapshot updates | Added session-only setup, synthetic Stanley sample, timetable sharing, snapshot updates, cancellations, and backups. Both Ruff checks and all 208 tests passed. | Verified with Streamlit AppTest. |
