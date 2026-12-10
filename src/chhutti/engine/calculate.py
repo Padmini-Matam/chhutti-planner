@@ -6,7 +6,7 @@ from datetime import date
 from decimal import Context, Decimal
 from fractions import Fraction
 
-from chhutti.engine.ledger import LedgerBucket, LedgerResult
+from chhutti.engine.ledger import LedgerBucket, LedgerResult, od_day_cap
 from chhutti.engine.models import (
     BucketResult,
     CalculationTrace,
@@ -36,11 +36,7 @@ def _od_policy(ledger: LedgerResult, rules: RulePack, teaching_day_cap: int | No
         warnings.append("Unapproved OD is counted as absence pending approval.")
     policy = rules.od
     weeks = policy.max_weeks_per_semester
-    cap = None
-    if weeks is not None:
-        cap = weeks * 7 if policy.cap_basis == "calendar_days" else teaching_day_cap
-        if weeks == 0:
-            cap = 0
+    cap = od_day_cap(policy, teaching_day_cap)
 
     opening_days = ledger.opening_od_days_used
     approved_days = (opening_days or 0) + len(approved)
@@ -72,7 +68,8 @@ def _comparison_pct(raw: Fraction, rules: RulePack) -> Fraction | Decimal:
     return round_for_eligibility(raw, rounding.eligibility, rounding.digits)
 
 
-def _passes(attended: int, counted: int, threshold: Decimal, rules: RulePack) -> bool:
+def passes_threshold(attended: int, counted: int, threshold: Decimal, rules: RulePack) -> bool:
+    """Check a nonempty attendance ratio with the rule's eligibility rounding."""
     return counted > 0 and _comparison_pct(Fraction(100 * attended, counted), rules) >= threshold
 
 
@@ -99,7 +96,7 @@ def _safe_skip_periods(
         return None
     if rules.rounding.eligibility == "exact":
         return max(0, (100 * attended / Fraction(threshold) - counted) // 1)
-    if not _passes(attended, counted, threshold, rules):
+    if not passes_threshold(attended, counted, threshold, rules):
         return 0
     if rules.rounding.eligibility == "ceil" and Fraction(threshold) <= Fraction(
         1, 10**rules.rounding.digits
@@ -110,11 +107,11 @@ def _safe_skip_periods(
     # Additional absences can only lower eligibility. Bracket the first failure,
     # then find the last passing count using the same comparison as the status.
     low, high = 0, 1
-    while _passes(attended, counted + high, threshold, rules):
+    while passes_threshold(attended, counted + high, threshold, rules):
         low, high = high, high * 2
     while high - low > 1:
         middle = (low + high) // 2
-        if _passes(attended, counted + middle, threshold, rules):
+        if passes_threshold(attended, counted + middle, threshold, rules):
             low = middle
         else:
             high = middle
@@ -282,7 +279,7 @@ def _calculate_bucket(
         and attended is not None
         and counted is not None
         and possible_od > 0
-        and _passes(attended, counted - possible_od, threshold, rules)
+        and passes_threshold(attended, counted - possible_od, threshold, rules)
     )
     reason = None
     if raw is None:
@@ -466,7 +463,7 @@ def _prefix_count(
     for bucket in buckets:
         threshold = bucket.buffer_threshold_pct if buffered else bucket.threshold_pct
         if bucket.A is not None and bucket.T and threshold is not None:
-            if not _passes(bucket.A, bucket.T, threshold, rules):
+            if not passes_threshold(bucket.A, bucket.T, threshold, rules):
                 return 0
             totals[bucket.bucket_id] = (bucket.A, bucket.T, threshold)
     if not totals or len(totals) != len(buckets):
@@ -475,7 +472,7 @@ def _prefix_count(
         key = buckets[0].bucket_id if rules.scope == "aggregate" else occurrence.subject_id
         a, t, threshold = totals[key]
         t += occurrence.weight
-        if not _passes(a, t, threshold, rules):
+        if not passes_threshold(a, t, threshold, rules):
             return index
         totals[key] = (a, t, threshold)
     return len(upcoming)

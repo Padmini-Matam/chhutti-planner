@@ -314,14 +314,16 @@ class LeavePlan(StrictModel):
     leave_type: Literal["personal", "medical", "od"]
     approved: bool = False
     attend_until_date: date | None = None
-    horizon_date: date
+    horizon_date: date | None = None
     safety_buffer_pp: Percentage = Field(default=Decimal("2"), ge=0, le=100)
 
     @model_validator(mode="after")
     def check_dates(self) -> "LeavePlan":
         """Require ordered dates and no overlap between attendance and leave."""
-        if self.start_date > self.end_date or self.horizon_date < self.end_date:
-            raise ValueError("leave dates or horizon are reversed")
+        if self.start_date > self.end_date:
+            raise ValueError("leave dates are reversed")
+        if self.horizon_date is not None and self.horizon_date < self.start_date:
+            raise ValueError("forecast horizon is before start_date")
         if self.attend_until_date is not None and self.attend_until_date >= self.start_date:
             raise ValueError("attend_until_date must be before start_date")
         return self
@@ -403,12 +405,48 @@ class TimelinePoint(StrictModel):
 
 
 class MissedOccurrence(StrictModel):
-    """A class missed in a proposed leave plan."""
+    """A scheduled class the forecast assumes the student misses."""
 
     occurrence_id: str
     date: date
     subject_id: str
     periods: int = Field(gt=0)
+
+
+class BucketChange(StrictModel):
+    """Change from the evaluation-date baseline to the forecast horizon."""
+
+    bucket_id: str
+    attended_periods: int
+    counted_periods: int
+    percentage_points: Decimal | None
+    traces: list[CalculationTrace]
+
+
+class RecoveryRequirement(StrictModel):
+    """Additional attended periods at the exact threshold or rounded 100% target."""
+
+    bucket_id: str
+    required_periods: int | None = Field(ge=0)
+    trace: CalculationTrace
+
+
+class RecoveryResult(StrictModel):
+    """Earliest passing date and the period targets supporting it."""
+
+    date: date | None
+    status: Literal[
+        "found",
+        "already passing",
+        "not before cutoff",
+        "not before horizon",
+        "impossible",
+        "unknown",
+    ]
+    reason: str
+    requirements_as_of: date
+    requirements: list[RecoveryRequirement]
+    trace: CalculationTrace
 
 
 class SimulationResult(StrictModel):
@@ -417,9 +455,12 @@ class SimulationResult(StrictModel):
     baseline: DashboardResult
     projected: DashboardResult
     missed_occurrences: list[MissedOccurrence] = Field(default_factory=list)
+    pre_leave_missed_occurrences: list[MissedOccurrence] = Field(default_factory=list)
+    bucket_changes: list[BucketChange] = Field(default_factory=list)
     timeline: list[TimelinePoint] = Field(default_factory=list)
     recovery_date: date | None = None
     recovery_reason: str
+    recovery: RecoveryResult | None = None
     warnings: list[str] = Field(default_factory=list)
     traces: list[CalculationTrace] = Field(default_factory=list)
 
