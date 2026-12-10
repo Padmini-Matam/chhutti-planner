@@ -16,15 +16,16 @@ from chhutti.engine.models import (
 
 def stanley_sample(rule: RulePack, today: date) -> BackupState:
     """Build a made-up Stanley semester with classes still ahead of the demo date."""
+    holidays = sorted({today + timedelta(days=12), date(2026, 12, 25), date(2027, 1, 1)})
     semester = Semester(
         id="sample-stanley",
         label="Made-up Stanley semester",
-        start_date=today - timedelta(weeks=6),
-        end_date=today + timedelta(weeks=8),
+        start_date=min(today - timedelta(weeks=6), holidays[0]),
+        end_date=max(today + timedelta(weeks=8), holidays[-1]),
         exam_cutoff_date=today + timedelta(weeks=7),
         rule_pack_id=rule.id,
         rule_pack_version=rule.version,
-        holidays=[today + timedelta(days=12)],
+        holidays=holidays,
     )
     return BackupState(
         exported_at=datetime.combine(today, time(), tzinfo=UTC),

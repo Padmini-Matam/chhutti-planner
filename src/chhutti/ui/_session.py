@@ -16,6 +16,9 @@ from chhutti.engine.models import (
     Timetable,
 )
 
+DATE_FORMAT = "%d/%m/%Y"
+DATE_INPUT_FORMAT = "DD/MM/YYYY"
+
 
 def widget_key(section: str, field: str) -> str:
     """Separate widgets from old inputs after replacing a section's data."""
@@ -23,10 +26,16 @@ def widget_key(section: str, field: str) -> str:
     return f"{section}_{generation}_{field}"
 
 
+def clear_prepared_backup() -> None:
+    """Discard personal JSON prepared for an earlier run."""
+    st.session_state.pop("prepared_backup", None)
+
+
 def save_state(state: BackupState, message: str, *refresh: str) -> None:
     """Keep a validated update in this session and refresh affected widgets."""
     st.session_state.setup_state = state
     st.session_state.setup_notice = message
+    clear_prepared_backup()
     st.session_state.pop("backup_downloaded_at", None)
     for section in refresh:
         key = f"generation_{section}"

@@ -122,15 +122,31 @@ def export_timetable(
     return write_json(shared, kind=TIMETABLE_KIND, exclude_none=True)
 
 
-def _semester_changed(current: Semester, shared: _SharedTimetable) -> bool:
-    return (shared.semester_id is not None and shared.semester_id != current.id) or (
-        shared.start_date,
-        shared.end_date,
-        shared.exam_cutoff_date,
-    ) != (
+def semester_reset_warning(
+    current: Semester,
+    start: date,
+    end: date,
+    cutoff: date,
+    *,
+    semester_id: str | None = None,
+) -> str | None:
+    """Flag a semester identity or date change that needs an attendance reset."""
+    changed_id = semester_id is not None and semester_id != current.id
+    changed_dates = (start, end, cutoff) != (
         current.start_date,
         current.end_date,
         current.exam_cutoff_date,
+    )
+    return _RESET_WARNING if changed_id or changed_dates else None
+
+
+def _shared_semester_warning(current: Semester, shared: _SharedTimetable) -> str | None:
+    return semester_reset_warning(
+        current,
+        shared.start_date,
+        shared.end_date,
+        shared.exam_cutoff_date,
+        semester_id=shared.semester_id,
     )
 
 
@@ -154,7 +170,7 @@ def preview_timetable(data: bytes, state: BackupState | None = None) -> Timetabl
         ),
         weekly_slot_count=len(shared.slots),
         periods_per_week=periods_by_subject.total(),
-        warning=_RESET_WARNING if state and _semester_changed(state.semester, shared) else None,
+        warning=_shared_semester_warning(state.semester, shared) if state else None,
     )
 
 
@@ -204,9 +220,10 @@ def apply_timetable(
 ) -> TimetableApplyResult:
     """Replace the schedule and calendar, preserving personal data that still applies."""
     shared = read_json(data, kind=TIMETABLE_KIND, model=_SharedTimetable)
-    new_semester = _semester_changed(state.semester, shared)
-    if new_semester and reset_attendance is not True:
-        raise ValueError(f"{_RESET_WARNING}. Pass reset_attendance=True to apply this timetable.")
+    warning = _shared_semester_warning(state.semester, shared)
+    new_semester = warning is not None
+    if warning and reset_attendance is not True:
+        raise ValueError(f"{warning}. Pass reset_attendance=True to apply this timetable.")
 
     semester = Semester(
         id=state.semester.id if shared.semester_id is None else shared.semester_id,
