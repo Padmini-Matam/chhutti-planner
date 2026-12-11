@@ -15,7 +15,7 @@ from chhutti.engine.models import (
     RulePack,
     Subject,
 )
-from chhutti.engine.rules import round_for_eligibility, threshold_for_kind
+from chhutti.engine.rules import occurrence_weight, round_for_eligibility, threshold_for_kind
 from chhutti.engine.schedule import Occurrence
 
 
@@ -389,6 +389,26 @@ def _calculate_bucket(
             )
         )
     capacity_inputs = {**counts, "w": weight, "class_label": label}
+    for kind, default_weight in (
+        ("theory", rules.counting.default_theory_periods),
+        ("lab", rules.counting.default_lab_periods),
+    ):
+        class_weight = occurrence_weight(rules, default_weight)
+        equivalent = (
+            None
+            if normal.margin is None
+            else round_for_eligibility(Fraction(normal.margin) / class_weight, "half_up", 2)
+        )
+        traces.append(
+            source.trace(
+                f"margin_{kind}_classes",
+                equivalent,
+                "Round (A - (threshold_pct / 100) * T) / w to two decimal places",
+                "class equivalents",
+                threshold_path,
+                {**counts, "threshold_pct": threshold, "w": class_weight},
+            )
+        )
     traces.extend(
         _capacity_traces(source, normal, threshold, threshold_path, capacity_inputs, rounding)
     )
@@ -418,6 +438,9 @@ def _calculate_bucket(
                     "threshold_pct": threshold,
                     "eligibility_pct": eligibility_pct,
                     "configured_fee_inr": fee,
+                    "grounds": rules.condonation.grounds,
+                    "requires_approval": rules.condonation.requires_approval,
+                    "requires_certificate": rules.condonation.requires_certificate,
                 },
             )
         )
@@ -443,6 +466,7 @@ def _calculate_bucket(
         buffer_margin_classes=buffered.class_margin,
         buffer_safe_skip_periods=buffered.periods,
         buffer_safe_skip_classes=buffered.classes,
+        close_to_line=passes and eligibility < buffer_threshold,
         in_condonation_band=in_band,
         conditional_fee_inr=fee,
         quality=bucket.quality,

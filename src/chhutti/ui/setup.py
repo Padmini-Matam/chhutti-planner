@@ -19,7 +19,7 @@ from chhutti.adapters.timetable_share import semester_reset_warning
 from chhutti.adapters.yaml_rules import load_rule_pack
 from chhutti.engine.models import RulePack, Semester
 from chhutti.engine.rules import build_custom_rule_pack, unverified_items
-from chhutti.samples import stanley_sample
+from chhutti.samples import per_subject_sample, stanley_sample
 from chhutti.ui._session import (
     DATE_FORMAT,
     DATE_INPUT_FORMAT,
@@ -358,20 +358,19 @@ def _render_backup(state: BackupState | None, today: date) -> None:
             save_state(restored, "Backup loaded.", *_ALL_SECTIONS)
 
 
-def render_setup(rule_dir: Path) -> None:
+def local_today() -> date:
+    """Return today's date in India for setup and engine evaluation."""
+    return datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+
+def render_setup(rule_dir: Path, today: date) -> None:
     """Render the complete setup and snapshot update flow."""
     clear_prepared_backup()
-    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
     choices = {
         _STANLEY: load_rule_pack(rule_dir / "stanley-ou-2023.yaml"),
         _EXAMPLE: load_rule_pack(rule_dir / "per-subject-example.yaml"),
     }
     state = st.session_state.get("setup_state")
-    st.title("Chhutti")
-    st.caption(
-        "Your data is processed temporarily in server memory during this session and is never "
-        "saved, logged or shared."
-    )
     notice = st.session_state.pop("setup_notice", None)
     if notice:
         st.success(notice)
@@ -383,6 +382,13 @@ def render_setup(rule_dir: Path) -> None:
         save_state(
             stanley_sample(choices[_STANLEY], today),
             "Loaded a made-up Stanley semester.",
+            *_ALL_SECTIONS,
+        )
+    if st.button("Made-up per-subject college", disabled=not load_sample) and load_sample:
+        st.session_state.pop("custom_setup_rule", None)
+        save_state(
+            per_subject_sample(choices[_EXAMPLE], today),
+            "Loaded the made-up per-subject college.",
             *_ALL_SECTIONS,
         )
     if state:

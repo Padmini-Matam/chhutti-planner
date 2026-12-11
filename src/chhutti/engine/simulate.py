@@ -80,6 +80,8 @@ def _forecast_records(
     for item in upcoming:
         on_leave = item.occurrence_id in leave_ids
         status = "absent" if on_leave or item.occurrence_id in pre_leave_ids else "present"
+        if on_leave and plan.leave_type == "medical":
+            status = "medical"
         if on_leave and plan.leave_type == "od":
             status = "od"
             if (
@@ -101,7 +103,7 @@ def _forecast_records(
                     date=item.date,
                     subject_id=item.subject_id,
                     status=status,
-                    approved=status == "od" and plan.approved,
+                    approved=status in ("medical", "od") and plan.approved,
                 ),
             )
         )
@@ -471,6 +473,9 @@ def simulate_leave(
     post_leave = projected
     if leave_end < horizon:
         post_leave = dashboard(apply_attendance_records(ledger, records, rule_pack, leave_end))
+        for bucket in post_leave.buckets:
+            for trace in bucket.traces:
+                trace.assumptions.extend(warnings)
     recovery = _recover(
         post_leave,
         [item for item in upcoming if item.date > leave_end],
@@ -486,6 +491,7 @@ def simulate_leave(
     return SimulationResult(
         baseline=baseline,
         projected=projected,
+        post_leave=post_leave,
         missed_occurrences=_missed_occurrences(missed),
         pre_leave_missed_occurrences=_missed_occurrences(pre_leave_missed),
         bucket_changes=changes,

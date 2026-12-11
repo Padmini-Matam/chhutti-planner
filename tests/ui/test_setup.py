@@ -161,7 +161,7 @@ def test_personal_backup_is_only_built_on_request_and_cleared(
 )
 def test_selecting_preset_shows_every_unverified_item(label: str, preset: str) -> None:
     app = _app()
-    app.selectbox[0].select(label).run()
+    _selectbox(app, "College rules").select(label).run()
     expected = unverified_items(load_rule_pack(_PROJECT / "rule_packs" / f"{preset}.yaml"))
 
     assert not app.exception
@@ -286,7 +286,7 @@ def test_snapshot_date_is_bounded_by_today_and_counted_cutoff(
 
 def test_custom_rules_and_manual_lab_row_use_the_configured_default() -> None:
     app = _app()
-    app.selectbox[0].select("My college's rules").run()
+    _selectbox(app, "College rules").select("My college's rules").run()
     app.text_input[0].set_value("76.25")
     app.number_input[0].set_value(4)
     _button(app, "Use my college's rules").click().run()
@@ -323,7 +323,7 @@ def test_custom_rules_and_manual_lab_row_use_the_configured_default() -> None:
 
 def test_per_subject_estimate_then_unknown_snapshot_can_be_saved() -> None:
     app = _sample_app()
-    app.selectbox[0].select("Per-subject example").run()
+    _selectbox(app, "College rules").select("Per-subject example").run()
     _button(app, "Use these rules").click().run()
     _snapshot_quality(app, "Roughly")
     new_date = _TODAY - timedelta(days=2)

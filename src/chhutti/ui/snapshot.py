@@ -7,7 +7,7 @@ import streamlit as st
 from pydantic import ValidationError
 
 from chhutti.adapters.json_files import BackupState
-from chhutti.engine.models import AttendanceBucket, AttendanceSnapshot, PeriodRange
+from chhutti.engine.models import AttendanceBucket, AttendanceSnapshot, PeriodRange, RulePack
 from chhutti.engine.schedule import last_counted_day, validate_snapshot_date
 from chhutti.ui._session import (
     DATE_FORMAT,
@@ -93,6 +93,15 @@ def _bucket_fields(bucket: AttendanceBucket, quality: _Quality, key: str) -> Att
         raise ValueError("The lowest attended estimate cannot exceed the highest total.") from error
 
 
+def class_in_charge_message(rule: RulePack, as_of: date | None) -> str:
+    """Build a request for confirmed attendance figures."""
+    day = as_of.strftime(DATE_FORMAT) if as_of else "[date]"
+    unit = "classes" if rule.counting.mode == "sessions" else "periods"
+    scope = "overall" if rule.scope == "aggregate" else "per subject"
+    od = ", including approved OD exclusions" if rule.od.enabled else ""
+    return f"Could you please share my attended and total counted {unit} {scope} as of {day}{od}?"
+
+
 def render_snapshot(state: BackupState | None, today: date) -> None:
     """Edit a dated starting snapshot without changing it on invalid submission."""
     st.header("4. Starting attendance")
@@ -128,14 +137,7 @@ def render_snapshot(state: BackupState | None, today: date) -> None:
     unit = "classes" if rule.counting.mode == "sessions" else "periods"
     if quality in ("estimate", "unknown"):
         st.write("Message for your class in-charge")
-        day = as_of.strftime(DATE_FORMAT) if as_of else "[date]"
-        scope = "overall" if rule.scope == "aggregate" else "per subject"
-        od = ", including approved OD exclusions" if rule.od.enabled else ""
-        st.code(
-            f"Could you please share my attended and total counted {unit} {scope} as of {day}{od}?",
-            language=None,
-            wrap_lines=True,
-        )
+        st.code(class_in_charge_message(rule, as_of), language=None, wrap_lines=True)
     st.caption(f"Enter figures in {unit}, using the same units your college counts.")
 
     existing = {bucket.subject_id: bucket for bucket in snapshot.buckets}

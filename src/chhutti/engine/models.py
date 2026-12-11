@@ -367,6 +367,7 @@ class BucketResult(StrictModel):
     buffer_safe_skip_periods: int | None = Field(default=None, ge=0)
     buffer_safe_skip_classes: int | None = Field(default=None, ge=0)
     buffer_next_class_skip_count: int | None = Field(default=None, ge=0)
+    close_to_line: bool = False
     in_condonation_band: bool = False
     conditional_fee_inr: int | None = Field(default=None, ge=0)
     quality: Literal["exact", "estimate", "unknown"]
@@ -454,6 +455,7 @@ class SimulationResult(StrictModel):
 
     baseline: DashboardResult
     projected: DashboardResult
+    post_leave: DashboardResult | None = None
     missed_occurrences: list[MissedOccurrence] = Field(default_factory=list)
     pre_leave_missed_occurrences: list[MissedOccurrence] = Field(default_factory=list)
     bucket_changes: list[BucketChange] = Field(default_factory=list)
