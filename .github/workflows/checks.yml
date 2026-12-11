@@ -12,3 +12,8 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest
+      - name: Smoke-test the deployment install
+        run: |
+          python -m venv "$RUNNER_TEMP/chhutti-deploy"
+          "$RUNNER_TEMP/chhutti-deploy/bin/python" -m pip install -r requirements.txt
+          "$RUNNER_TEMP/chhutti-deploy/bin/python" -B -c 'import app'

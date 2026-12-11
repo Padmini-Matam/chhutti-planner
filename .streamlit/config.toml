@@ -1,5 +1,13 @@
 [server]
 maxUploadSize = 1
+showEmailPrompt = false
+
+[browser]
+gatherUsageStats = false
+
+[logger]
+# Skip the startup banner and its public IP lookup in headless mode.
+hideWelcomeMessage = true
 
 # Keep warning text at the body colour in both appearances.
 [theme.light]
