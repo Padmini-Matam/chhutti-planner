@@ -16,6 +16,7 @@ from chhutti.engine.rules import unverified_items
 from chhutti.engine.schedule import expand_schedule
 from chhutti.samples import stanley_sample
 from chhutti.ui import setup
+from chhutti.ui._session import empty_state
 
 _PROJECT = Path(__file__).resolve().parents[2]
 _TODAY = date(2026, 12, 11)
@@ -409,6 +410,33 @@ def test_incompatible_backup_snapshot_does_not_replace_state(problem: str, expec
     assert not app.exception
     assert any(expected in error.value for error in app.error)
     assert app.session_state["setup_state"] == before
+
+
+@pytest.mark.parametrize("quality", ["unknown", "exact"])
+def test_restore_backup_before_semester_starts(backup_state: BackupState, quality: str) -> None:
+    start = _TODAY + timedelta(days=1)
+    semester = backup_state.semester.model_copy(
+        update={
+            "start_date": start,
+            "end_date": start + timedelta(days=30),
+            "exam_cutoff_date": start + timedelta(days=30),
+            "holidays": [],
+        }
+    )
+    state = empty_state(semester, backup_state.rule_pack)
+    if quality == "exact":
+        state.snapshot = backup_state.snapshot.model_copy(update={"as_of": start})
+
+    app = _app()
+    _restore(app, state)
+
+    assert not app.exception
+    if quality == "unknown":
+        assert not app.error
+        assert app.session_state["setup_state"] == state
+    else:
+        assert any("Invalid backup snapshot date" in error.value for error in app.error)
+        assert "setup_state" not in app.session_state
 
 
 def test_cancellation_cannot_overwrite_an_existing_attendance_record() -> None:

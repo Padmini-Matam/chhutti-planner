@@ -98,10 +98,12 @@ def import_backup(data: bytes) -> BackupState:
 def validate_restored_snapshot(state: BackupState, today: date) -> None:
     """Check the backup's opening snapshot against its own calendar and rule pack."""
     snapshot = state.snapshot
-    try:
-        validate_snapshot_date(state.semester, state.rule_pack, snapshot.as_of, today)
-    except ValueError as error:
-        raise ValueError(f"Invalid backup snapshot date. {error}") from error
+    # An unknown baseline carries no attendance figures and may mark a future semester start.
+    if snapshot.quality != "unknown":
+        try:
+            validate_snapshot_date(state.semester, state.rule_pack, snapshot.as_of, today)
+        except ValueError as error:
+            raise ValueError(f"Invalid backup snapshot date. {error}") from error
 
     subjects = {subject.id for subject in state.timetable.subjects}
     # A per-subject setup has no subject buckets until a timetable is added.
