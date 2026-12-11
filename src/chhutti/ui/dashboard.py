@@ -3,7 +3,7 @@
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import date
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 import streamlit as st
 
@@ -22,20 +22,50 @@ from chhutti.ui._session import DATE_FORMAT, save_state
 from chhutti.ui.snapshot import class_in_charge_message
 
 _INPUT_LABELS = {
-    "A": "Attended total",
-    "T": "Counted total",
-    "ledger_A": "Attended total",
-    "ledger_T": "Counted total",
-    "baseline_A": "Attended before leave",
-    "baseline_T": "Counted before leave",
-    "w": "Weight of one class",
-    "threshold_pct": "Normal threshold (%)",
-    "configured_minimum_pct": "Normal threshold (%)",
-    "digits": "Decimal places",
+    "A": "Attended total (A)",
+    "T": "Counted total (T)",
+    "ledger_A": "Attended total (A)",
+    "ledger_T": "Counted total (T)",
+    "baseline_A": "Attended before the forecast",
+    "baseline_T": "Counted before the forecast",
+    "attended_future_weight": "Attended during the forecast",
+    "counted_future_weight": "Counted during the forecast",
+    "excluded_future_od_weight": "Approved OD excluded during the forecast",
+    "threshold_pct": "Required percentage",
+    "configured_minimum_pct": "Required percentage",
+    "p": "Required share (p, fraction of 1)",
+    "class_label": "Class type",
+    "excluded_od_periods": "Approved OD excluded",
+    "margin_periods": "Margin relative to the threshold",
+    "safety_buffer_pp": "Safety buffer",
+    "unrecorded_classes": "Unrecorded classes",
     "occurrence_id": "Scheduled class ID",
-    "required_periods": "Additional attended periods",
+    "date": "Scheduled class date",
+    "subject_id": "Subject",
+    "counting_mode": "Attendance counting method",
+    "missed_occurrence_weight": "Count added by a missed class",
+    "required_periods": "Additional attendance needed",
+    "as_of": "Date of recovery totals",
+    "start_date": "Recovery start date",
+    "through": "Last date checked for recovery",
+    "passing_date": "First date meeting the threshold",
+    "status": "Recovery outcome",
     "upcoming": "Upcoming classes",
     "attended_occurrences": "Classes counted toward recovery",
+    "minimum_pct": "Minimum percentage for condonation",
+    "eligibility_pct": "Percentage used for eligibility",
+    "configured_fee_inr": "Condonation fee",
+    "grounds": "Grounds for condonation",
+    "requires_approval": "College approval required",
+    "requires_certificate": "Certificate required",
+    "next_class_skip_count": "Safe skips",
+    "buffer_next_class_skip_count": "Safe skips with the safety buffer",
+}
+
+_ROUNDING_METHODS = {
+    "half_up": "Halves round up",
+    "floor": "Round down",
+    "ceil": "Round up",
 }
 
 
@@ -91,18 +121,79 @@ def _input_text(value: object) -> str:
     return str(value)
 
 
-def _input_rows(inputs: dict[object, object], prefix: str = "") -> Iterator[tuple[str, str]]:
+def _input_rows(
+    inputs: Mapping[str, Any],
+    subjects: Mapping[str, str],
+    unit: str,
+    prefix: str = "",
+) -> Iterator[tuple[str, str]]:
     for key, value in inputs.items():
-        if isinstance(value, ScheduledClassList):
+        if value is None or isinstance(value, ScheduledClassList) or key in {"rounding", "digits"}:
             continue
-        label = _INPUT_LABELS.get(key, str(key).replace("_", " ") if key else "Overall")
-        label = prefix + label[0].upper() + label[1:] if label else prefix
-        if isinstance(value, dict):
-            yield from _input_rows(value, prefix=f"{label} · ")
-        elif isinstance(value, list) and value and isinstance(value[0], tuple):
-            yield label, " | ".join(_input_text(item) for item in value)
+        if key in {"buckets", "initial_totals", "ending_totals", "thresholds_pct"}:
+            for bucket_id, totals in value.items():
+                name = subjects.get(bucket_id, "Overall" if bucket_id == "aggregate" else bucket_id)
+                group = prefix + (f"{name} · " if bucket_id != "aggregate" else "")
+                if key == "buckets":
+                    fields = totals
+                elif key == "thresholds_pct":
+                    fields = {"threshold_pct": totals}
+                else:
+                    stage = "At start" if key == "initial_totals" else "At end"
+                    group += f"{stage} · "
+                    fields = dict(zip(("A", "T"), totals, strict=True))
+                yield from _input_rows(fields, subjects, unit, group)
+            continue
+
+        suffix = ""
+        if key in {"w", "class_weights"}:
+            label = (
+                f"{unit.capitalize()} per class"
+                if key == "w"
+                else f"{unit.capitalize()} per upcoming class, in order"
+            )
+            if not value:
+                continue
         else:
-            yield label, _input_text(value)
+            label = _INPUT_LABELS[key]
+            if key in {
+                "A",
+                "T",
+                "ledger_A",
+                "ledger_T",
+                "baseline_A",
+                "baseline_T",
+                "attended_future_weight",
+                "counted_future_weight",
+                "excluded_future_od_weight",
+                "excluded_od_periods",
+                "margin_periods",
+                "missed_occurrence_weight",
+                "required_periods",
+            }:
+                suffix = f" {unit}"
+            elif key in {
+                "threshold_pct",
+                "configured_minimum_pct",
+                "minimum_pct",
+                "eligibility_pct",
+            }:
+                suffix = "%"
+            elif key == "safety_buffer_pp":
+                suffix = " percentage points"
+            elif key == "configured_fee_inr":
+                suffix = " INR"
+            elif key in {
+                "unrecorded_classes",
+                "next_class_skip_count",
+                "buffer_next_class_skip_count",
+            }:
+                suffix = f" {_class_word(value)}"
+            elif key == "subject_id":
+                value = subjects[value]
+            elif key == "counting_mode":
+                value = "By class" if value == "sessions" else "By period"
+        yield prefix + label, _input_text(value) + suffix
 
 
 def _percentage_line(trace: CalculationTrace, unit: str) -> str:
@@ -111,18 +202,15 @@ def _percentage_line(trace: CalculationTrace, unit: str) -> str:
 
 
 def _rule_text(bucket: BucketResult, rules: RulePack) -> str:
-    rounding = rules.rounding
-    rounding_text = {
-        "exact": "compares the exact percentage",
-        "half_up": f"rounds to {rounding.digits} decimal places, with halves rounded up",
-        "floor": f"rounds down to {rounding.digits} decimal places",
-        "ceil": f"rounds up to {rounding.digits} decimal places",
-    }
     scope = "This subject" if rules.scope == "per_subject" else "Overall attendance"
-    return (
-        f"{scope} must reach {number(bucket.threshold_pct)}%. "
-        f"For this comparison, the rule pack {rounding_text[rounding.eligibility]}."
-    )
+    return f"{scope} must reach {number(bucket.threshold_pct)}%."
+
+
+def _rounding_text(method: str, digits: int) -> str:
+    if method == "exact":
+        return "Uses the exact percentage"
+    place = "place" if digits == 1 else "places"
+    return f"{_ROUNDING_METHODS[method]} · {digits} decimal {place}"
 
 
 def show_math(
@@ -130,14 +218,14 @@ def show_math(
     traces: Iterable[CalculationTrace],
     *,
     subjects: Mapping[str, str],
+    rules: RulePack,
     bucket: BucketResult | None = None,
-    rules: RulePack | None = None,
 ) -> None:
     """Show human-readable calculations, assumptions and named input rows."""
     items = list(traces)
     with st.expander(f"Show the math for {what}"):
-        if bucket is not None and rules is not None:
-            unit = "classes" if rules.counting.mode == "sessions" else "periods"
+        unit = "classes" if rules.counting.mode == "sessions" else "periods"
+        if bucket is not None:
             if bucket.display_pct is None:
                 st.write("A percentage needs known attendance and at least one counted class.")
             elif bucket.quality == "estimate":
@@ -162,27 +250,37 @@ def show_math(
             st.write("**Assumptions**")
             for assumption in assumptions:
                 st.write(f"- {assumption}")
-        if bucket is not None and rules is not None and bucket.margin_periods is not None:
+        if bucket is not None and bucket.margin_periods is not None:
             st.write(
                 f"Exact margin · {number(bucket.margin_periods)} {unit}. "
                 "Subtract the threshold share of the counted total from the attended total."
             )
-        case_labels = {"worst_case_pct": "Worst case · ", "best_case_pct": "Best case · "}
+        case_labels = {
+            "worst_case_pct": "Worst case · ",
+            "best_case_pct": "Best case · ",
+            "buffer_next_class_skip_count": "With safety buffer · ",
+            "provisional_next_class_skip_count": "If OD is confirmed · ",
+            "provisional_safe_skip_periods": "If OD is confirmed · ",
+        }
+        rounding = rules.rounding
         rows = dict.fromkeys(
-            row
-            for item in items
-            for row in _input_rows(item.inputs, case_labels.get(item.metric, ""))
-        )
-        if bucket is None:
-            for item in items:
-                if item.value is not None:
-                    rows.update(dict.fromkeys(_input_rows({item.metric: item.value})))
-        if rows:
-            st.table(
-                [{"Input": label, "Value": value} for label, value in rows],
-                hide_index=True,
-                alt=f"Calculation inputs for {what}",
+            (
+                ("Eligibility rounding", _rounding_text(rounding.eligibility, rounding.digits)),
+                ("Display rounding", _rounding_text("half_up", rounding.display_digits)),
             )
+        )
+        for item in items:
+            prefix = case_labels.get(item.metric, "")
+            rows.update(dict.fromkeys(_input_rows(item.inputs, subjects, unit, prefix)))
+            if bucket is None and item.metric in _INPUT_LABELS and item.value is not None:
+                rows.update(
+                    dict.fromkeys(_input_rows({item.metric: item.value}, subjects, unit, prefix))
+                )
+        st.table(
+            [{"Input": label, "Value": value} for label, value in rows],
+            hide_index=True,
+            alt=f"Calculation inputs for {what}",
+        )
         class_lists = dict.fromkeys(
             (key, value)
             for item in items
@@ -271,15 +369,31 @@ def _class_word(count: int) -> str:
 def _recovery_action(bucket: BucketResult, subject: str | None) -> str:
     name = f" {subject}" if subject else ""
     count = bucket.recovery_class_count
+    estimated = bucket.quality == "estimate"
     if count is None:
-        action = "The remaining timetable has too few classes to reach the threshold."
-    else:
-        action = f"Attend your next {count}{name} {_class_word(count)} to recover."
-    short = bucket.short_by_classes
-    if short is not None and count is not None:
         action = (
-            f"Short by about {short} {_class_word(short)}; "
-            f"attend your next {count}{name} {_class_word(count)} to recover."
+            "In the worst case, the remaining timetable has too few classes to reach the threshold."
+            if estimated
+            else "The remaining timetable has too few classes to reach the threshold."
+        )
+    else:
+        attend = f"attend your next {count}{name} {_class_word(count)} to recover."
+        short = bucket.short_by_classes
+        if short is not None:
+            deficit = f"short by about {short} {_class_word(short)}"
+            action = (
+                f"In the worst case, you're {deficit}: {attend}"
+                if estimated
+                else f"Short by about {short} {_class_word(short)}; {attend}"
+            )
+        elif estimated:
+            action = f"In the worst case, {attend}"
+        else:
+            action = attend[0].upper() + attend[1:]
+    if estimated and bucket.unrecorded_only_count is not None:
+        action += (
+            " If you attended the unrecorded classes, update your attendance to see "
+            "whether you already meet the threshold."
         )
     return action
 
@@ -442,7 +556,7 @@ def render_dashboard(state: BackupState, result: DashboardResult, ledger: Ledger
                     )
             st.write(_action(focus, names[focus.bucket_id], result.next_class_skip_count))
             if result.next_class_skip_count not in (None, 0) and not focus.od_confirmation_needed:
-                show_math("overall safe skips", result.traces, subjects=subjects)
+                show_math("overall safe skips", result.traces, subjects=subjects, rules=rules)
     with rule_note:
         render_rule_note(rules)
 

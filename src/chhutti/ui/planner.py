@@ -13,12 +13,13 @@ from chhutti.engine.models import (
     LeavePlan,
     MissedOccurrence,
     RecoveryResult,
+    RulePack,
     SimulationResult,
 )
 from chhutti.engine.schedule import Occurrence, last_counted_day
 from chhutti.engine.simulate import simulate_leave
 from chhutti.ui._session import DATE_FORMAT, DATE_INPUT_FORMAT
-from chhutti.ui.dashboard import bucket_names, number, render_bucket, show_math
+from chhutti.ui.dashboard import bucket_names, number, render_bucket, render_rule_note, show_math
 
 _LEAVE_TYPES: dict[str, Literal["personal", "medical", "od"]] = {
     "Personal": "personal",
@@ -112,19 +113,22 @@ def _missed_classes(
     items: Sequence[MissedOccurrence],
     names: dict[str, str],
     traces: dict[object, CalculationTrace],
-    unit: str,
+    rules: RulePack,
 ) -> None:
     st.subheader(title)
     if not items:
         st.write("No scheduled classes missed.")
         return
+    unit = "classes" if rules.counting.mode == "sessions" else "periods"
     for item in items:
         label = unit.removesuffix("es" if unit == "classes" else "s") if item.periods == 1 else unit
         st.write(f"{item.date:{DATE_FORMAT}} · {names[item.subject_id]} · {item.periods} {label}")
-    show_math(title.lower(), (traces[item.occurrence_id] for item in items), subjects=names)
+    show_math(
+        title.lower(), (traces[item.occurrence_id] for item in items), subjects=names, rules=rules
+    )
 
 
-def _recovery(recovery: RecoveryResult, subjects: dict[str, str]) -> None:
+def _recovery(recovery: RecoveryResult, subjects: dict[str, str], rules: RulePack) -> None:
     st.subheader("Recovery")
     if recovery.date is not None:
         st.write(f"First recovery date · {recovery.date:{DATE_FORMAT}}")
@@ -142,6 +146,7 @@ def _recovery(recovery: RecoveryResult, subjects: dict[str, str]) -> None:
         "recovery",
         [recovery.trace, *(requirement.trace for requirement in recovery.requirements)],
         subjects=subjects,
+        rules=rules,
     )
 
 
@@ -180,10 +185,13 @@ def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePl
     rules = state.rule_pack
     names = bucket_names(state)
     subjects = {subject.id: subject.name for subject in state.timetable.subjects}
-    unit = "classes" if rules.counting.mode == "sessions" else "periods"
     end = result.post_leave or result.projected
     st.subheader("Projected result")
-    _cutoff_verdict(state, result)
+    status, rule_note = st.columns([3, 2])
+    with status:
+        _cutoff_verdict(state, result)
+    with rule_note:
+        render_rule_note(rules)
 
     for title, dashboard, is_cutoff in (
         (
@@ -221,14 +229,14 @@ def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePl
 
     traces = {trace.inputs["occurrence_id"]: trace for trace in result.traces}
     _missed_classes(
-        "Classes missed during leave", result.missed_occurrences, subjects, traces, unit
+        "Classes missed during leave", result.missed_occurrences, subjects, traces, rules
     )
     if plan.attend_until_date is not None:
         _missed_classes(
-            "Absences before leave", result.pre_leave_missed_occurrences, subjects, traces, unit
+            "Absences before leave", result.pre_leave_missed_occurrences, subjects, traces, rules
         )
     if result.recovery is not None:
-        _recovery(result.recovery, subjects)
+        _recovery(result.recovery, subjects, rules)
 
 
 def render_planner(
