@@ -19,7 +19,7 @@ from chhutti.engine.models import (
     Timetable,
 )
 from chhutti.engine.rules import build_custom_rule_pack
-from chhutti.engine.schedule import Occurrence, expand_schedule
+from chhutti.engine.schedule import Occurrence, ScheduledClassList, expand_schedule
 
 
 @pytest.fixture
@@ -107,6 +107,7 @@ def test_holiday_sunday_extra_and_semester_bounds(
             "lab",
             3 if mode == "periods" else 1,
             "weekly",
+            periods=3,
         ),
         Occurrence(
             "makeup@2026-12-20",
@@ -115,6 +116,7 @@ def test_holiday_sunday_extra_and_semester_bounds(
             "lab",
             2 if mode == "periods" else 1,
             "extra",
+            periods=2,
         ),
         Occurrence(
             "mon@2026-12-21",
@@ -123,8 +125,10 @@ def test_holiday_sunday_extra_and_semester_bounds(
             "lab",
             3 if mode == "periods" else 1,
             "weekly",
+            periods=3,
         ),
     )
+    assert ScheduledClassList(schedule).period_count == 8
 
 
 def test_schedule_accepts_a_single_day_window(
@@ -227,6 +231,32 @@ def test_od_and_unknown_records(rules: RulePack, snapshot: AttendanceSnapshot) -
     assert ledger.od_days_used == 2
     assert ledger.conditional_od_records == 1
     assert ledger.unknown_records == bucket.unknown_records == 1
+
+
+def test_unrecorded_weighted_classes_match_explicit_unknown_records(
+    rules: RulePack, snapshot: AttendanceSnapshot
+) -> None:
+    day = date(2026, 12, 15)
+    lab = Occurrence("lab", day, "lab", "lab", 3, "weekly")
+    other = Occurrence("other", day, "lab", "lab", 3, "weekly")
+    schedule = [
+        Occurrence("snapshot-day", snapshot.as_of, "lab", "lab", 3, "weekly"),
+        lab,
+        other,
+        Occurrence("future", date(2026, 12, 16), "lab", "lab", 3, "weekly"),
+    ]
+    cancelled = AttendanceRecord(
+        occurrence_id="other", date=day, subject_id="lab", status="cancelled"
+    )
+    unknown = AttendanceRecord(occurrence_id="lab", date=day, subject_id="lab", status="unknown")
+
+    ledger = build_ledger(snapshot, [cancelled], schedule, rules, day)
+
+    assert ledger == build_ledger(snapshot, [unknown, cancelled], schedule, rules, day)
+    assert ledger.unresolved_occurrences == (lab,)
+    (bucket,) = ledger.buckets
+    assert bucket.worst_case_totals == (8, 13)
+    assert bucket.best_case_totals == (11, 13)
 
 
 @pytest.mark.parametrize("status", ["unknown", "od"])

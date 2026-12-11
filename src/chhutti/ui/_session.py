@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import streamlit as st
 from pydantic import ValidationError
+from streamlit.typing import UploadedFile
 
 from chhutti.adapters.json_files import BackupState
 from chhutti.engine.models import (
@@ -18,6 +19,19 @@ from chhutti.engine.models import (
 
 DATE_FORMAT = "%d/%m/%Y"
 DATE_INPUT_FORMAT = "DD/MM/YYYY"
+
+
+def json_upload(label: str, section: str) -> UploadedFile | None:
+    """Display the JSON limit enforced by the adapters."""
+    with st.container(key=f"{section}-json-upload"):
+        # Streamlit's upload limit is integer MB. The adapters enforce 256 KB.
+        st.html(
+            f"<style>.st-key-{section}-json-upload "
+            "[data-testid='stFileUploaderDropzoneInstructions'] {display: none;}</style>"
+        )
+        uploaded = st.file_uploader(label, type="json", key=widget_key(section, "upload"))
+        st.write("Max 256 KB")
+    return uploaded
 
 
 def widget_key(section: str, field: str) -> str:

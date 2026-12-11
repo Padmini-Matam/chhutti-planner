@@ -19,6 +19,29 @@ class Occurrence:
     kind: Literal["theory", "lab"]
     weight: int
     source: Literal["weekly", "extra"]
+    periods: int | None = None
+
+    @property
+    def scheduled_periods(self) -> int:
+        """Return the timetable duration in periods before attendance weighting."""
+        return self.periods if self.periods is not None else self.weight
+
+
+@dataclass(frozen=True)
+class ScheduledClassList:
+    """The scheduled classes behind a trace, in calculation order."""
+
+    occurrences: tuple[Occurrence, ...]
+
+    @property
+    def class_count(self) -> int:
+        """Return the number of scheduled classes."""
+        return len(self.occurrences)
+
+    @property
+    def period_count(self) -> int:
+        """Return scheduled periods, including for rules that count sessions."""
+        return sum(item.scheduled_periods for item in self.occurrences)
 
 
 def last_counted_day(semester: Semester, rule_pack: RulePack) -> date | None:
@@ -80,6 +103,7 @@ def expand_schedule(
                     kinds[slot.subject_id],
                     occurrence_weight(rule_pack, slot.periods),
                     "weekly",
+                    periods=slot.periods,
                 )
                 classes.append((slot.start_time, occurrence))
 
@@ -92,6 +116,7 @@ def expand_schedule(
                 kinds[session.subject_id],
                 occurrence_weight(rule_pack, session.periods),
                 "extra",
+                periods=session.periods,
             )
             classes.append((session.start_time, occurrence))
 

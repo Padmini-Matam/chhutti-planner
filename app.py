@@ -12,7 +12,7 @@ from chhutti.ui.setup import local_today, render_setup
 
 st.set_page_config(page_title="Chhutti")
 st.title("Chhutti")
-st.caption(
+st.write(
     "Your data is processed temporarily in server memory during this session and is never "
     "saved, logged or shared."
 )
@@ -20,8 +20,8 @@ state = st.session_state.get("setup_state")
 ready = state is not None and bool(state.timetable.subjects)
 attendance = st.container()
 today = local_today()
-with st.expander("Demo date"):
-    if st.checkbox("Use a demo as-of date"):
+with st.expander("Check a different date"):
+    if st.checkbox("Use a different as-of date"):
         today = st.date_input("As of", today, format=DATE_INPUT_FORMAT) or today
 
 if ready:
@@ -42,7 +42,7 @@ if ready:
                 upcoming_occurrences=schedule,
                 exam_cutoff_date=state.semester.exam_cutoff_date,
             )
-            render_dashboard(state, dashboard)
+            render_dashboard(state, dashboard, ledger)
             render_planner(state, ledger, schedule)
 
 rule_dir = Path(__file__).resolve().parent / "rule_packs"

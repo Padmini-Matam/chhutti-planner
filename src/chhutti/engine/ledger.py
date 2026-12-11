@@ -17,6 +17,8 @@ from chhutti.engine.models import (
 )
 from chhutti.engine.schedule import Occurrence
 
+OD_NOT_RECOGNISED = "OD is not recognised by this rule pack."
+
 
 @dataclass(frozen=True)
 class LedgerBucket:
@@ -140,10 +142,11 @@ class LedgerResult:
     conditional_od_records: int
     warnings: tuple[str, ...] = ()
     unapproved_od_dates: frozenset[date] = frozenset()
+    unresolved_occurrences: tuple[Occurrence, ...] = ()
 
     @property
     def unknown_records(self) -> int:
-        """Count explicit unknown records in the evaluation window."""
+        """Count unresolved classes in the evaluation window."""
         return sum(bucket.unknown_records for bucket in self.buckets)
 
     @property
@@ -183,6 +186,7 @@ def apply_attendance_records(
     approved_od_dates = set(ledger.approved_od_dates)
     unapproved_od_dates = set(ledger.unapproved_od_dates)
     conditional_od_records = ledger.conditional_od_records
+    unresolved = list(ledger.unresolved_occurrences)
     warnings = set(ledger.warnings)
     for occurrence, record in records:
         if not ledger.evaluated_at < occurrence.date <= through:
@@ -193,6 +197,7 @@ def apply_attendance_records(
         if record.status == "unknown":
             bucket.unknown += 1
             bucket.unknown_periods += weight
+            unresolved.append(occurrence)
         elif record.status == "od" and record.approved and rule_pack.od.enabled:
             bucket.od += weight
             approved_od_dates.add(occurrence.date)
@@ -202,7 +207,7 @@ def apply_attendance_records(
                 bucket.attended += weight
             elif record.status == "od":
                 if not rule_pack.od.enabled:
-                    warnings.add("OD is not recognised by this rule pack.")
+                    warnings.add(OD_NOT_RECOGNISED)
                 else:
                     conditional_od_records += 1
                     bucket.unapproved_od += weight
@@ -243,6 +248,7 @@ def apply_attendance_records(
         unapproved_od_dates=frozenset(unapproved_od_dates),
         conditional_od_records=conditional_od_records,
         warnings=tuple(sorted(warnings)),
+        unresolved_occurrences=tuple(unresolved),
     )
 
 
@@ -295,7 +301,8 @@ def build_ledger(
 
     Supply a schedule covering all active records. Cancelled records may refer to
     occurrences already removed from the schedule. Records outside the evaluation
-    window contribute no attendance. Supply timetable subject IDs for subjects
+    window contribute no attendance. Scheduled classes in the window without
+    records contribute as unknown. Supply timetable subject IDs for subjects
     absent from both the schedule and snapshot.
     """
     if evaluation_date < snapshot.as_of:
@@ -320,7 +327,7 @@ def build_ledger(
         by_subject = {bucket.subject_id: bucket for bucket in snapshot.buckets}
         openings = {subject_id: by_subject.get(subject_id) for subject_id in sorted(subjects)}
 
-    matched_records = []
+    matched_records: dict[str, AttendanceRecord] = {}
     seen: set[str] = set()
     for record in records:
         occurrence_id = record.occurrence_id
@@ -334,7 +341,20 @@ def build_ledger(
             raise ValueError(f"unknown occurrence ID: {occurrence_id}")
         if record.date != occurrence.date or record.subject_id != occurrence.subject_id:
             raise ValueError(f"record date or subject does not match occurrence: {occurrence_id}")
-        matched_records.append((occurrence, record))
+        matched_records[occurrence_id] = record
+
+    dated_records = []
+    for occurrence_id, occurrence in occurrences.items():
+        if snapshot.as_of < occurrence.date <= evaluation_date:
+            record = matched_records.get(occurrence_id)
+            if record is None:
+                record = AttendanceRecord(
+                    occurrence_id=occurrence_id,
+                    date=occurrence.date,
+                    subject_id=occurrence.subject_id,
+                    status="unknown",
+                )
+            dated_records.append((occurrence, record))
 
     buckets = []
     for subject_id, opening in openings.items():
@@ -369,4 +389,4 @@ def build_ledger(
         frozenset(),
         0,
     )
-    return apply_attendance_records(opening_ledger, matched_records, rule_pack, evaluation_date)
+    return apply_attendance_records(opening_ledger, dated_records, rule_pack, evaluation_date)

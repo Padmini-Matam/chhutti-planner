@@ -25,6 +25,7 @@ from chhutti.ui._session import (
     DATE_INPUT_FORMAT,
     clear_prepared_backup,
     empty_state,
+    json_upload,
     save_state,
     unknown_snapshot,
     widget_key,
@@ -345,8 +346,7 @@ def _render_backup(state: BackupState | None, today: date) -> None:
         if downloaded:
             local = downloaded.astimezone(ZoneInfo("Asia/Kolkata"))
             st.caption(f"Last download requested {local:{DATE_FORMAT}, %H:%M} IST")
-    uploaded = st.file_uploader("Load my backup", type="json", key=widget_key("backup", "upload"))
-    st.caption("Max 256 KB")
+    uploaded = json_upload("Load my backup", "backup")
     if uploaded is not None and st.button("Restore backup"):
         try:
             restored = import_backup(uploaded.getvalue())

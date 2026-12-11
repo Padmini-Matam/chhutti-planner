@@ -16,6 +16,7 @@ from chhutti.ui._session import (
     DATE_FORMAT,
     DATE_INPUT_FORMAT,
     empty_state,
+    json_upload,
     save_state,
     unknown_snapshot,
     widget_key,
@@ -26,12 +27,7 @@ _COLUMNS = ["Subject", "Kind", "Weekday", "Start time", "End time", "Periods"]
 
 
 def _render_import(state: BackupState | None, rule: RulePack) -> None:
-    uploaded = st.file_uploader(
-        "Import a .chhutti-timetable.json file",
-        type="json",
-        key=widget_key("timetable", "upload"),
-    )
-    st.caption("Max 256 KB")
+    uploaded = json_upload("Import a .chhutti-timetable.json file", "timetable")
     if uploaded is None:
         return
     data = uploaded.getvalue()

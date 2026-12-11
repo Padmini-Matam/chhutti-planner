@@ -81,6 +81,33 @@ def test_leave_may_extend_past_an_exclusive_cutoff() -> None:
         simulate_leave(ledger, SCHEDULE, rules, leave(WEDNESDAY, THURSDAY), AS_OF, WEDNESDAY)
 
 
+@pytest.mark.parametrize("cutoff", [TUESDAY, WEDNESDAY])
+def test_post_leave_and_cutoff_traces_are_independent(cutoff: date) -> None:
+    rules = build_custom_rule_pack(
+        minimum_pct=75,
+        scope="aggregate",
+        lab_periods=3,
+        condonation_minimum_pct=65,
+        condonation_fee_inr=2000,
+    )
+    rules.condonation.grounds = ("medical",)
+    result = simulate_leave(
+        totals(rules, 75, 100), SCHEDULE[1:], rules, leave(TUESDAY, TUESDAY), AS_OF, cutoff
+    )
+    assert result.post_leave is not None
+    post = result.post_leave.buckets[0]
+    projected = result.projected.buckets[0]
+    assert post is not projected
+    fee = next(trace for trace in post.traces if trace.metric == "conditional_fee_inr")
+    projected_fee = next(trace for trace in projected.traces if trace.metric == fee.metric)
+    assert fee.inputs["grounds"] == ("medical",)
+    fee.assumptions.append("Changed after return")
+    fee.inputs["T"] = 999
+    assert "Changed after return" not in projected_fee.assumptions
+    assert projected_fee.inputs["T"] == (103 if cutoff == TUESDAY else 104)
+    assert rules.condonation.grounds == ("medical",)
+
+
 @pytest.mark.parametrize("inclusive", [True, False])
 def test_explicit_cutoff_horizon_matches_default(inclusive: bool) -> None:
     rules = AGGREGATE.model_copy(

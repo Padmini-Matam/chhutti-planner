@@ -7,7 +7,7 @@ from typing import Literal
 import streamlit as st
 
 from chhutti.adapters.json_files import BackupState
-from chhutti.engine.ledger import LedgerResult
+from chhutti.engine.ledger import OD_NOT_RECOGNISED, LedgerResult
 from chhutti.engine.models import (
     CalculationTrace,
     LeavePlan,
@@ -18,7 +18,7 @@ from chhutti.engine.models import (
 from chhutti.engine.schedule import Occurrence, last_counted_day
 from chhutti.engine.simulate import simulate_leave
 from chhutti.ui._session import DATE_FORMAT, DATE_INPUT_FORMAT
-from chhutti.ui.dashboard import bucket_names, render_bucket, render_status, show_math
+from chhutti.ui.dashboard import bucket_names, number, render_bucket, show_math
 
 _LEAVE_TYPES: dict[str, Literal["personal", "medical", "od"]] = {
     "Personal": "personal",
@@ -32,17 +32,40 @@ def _read_plan(state: BackupState, evaluation_date: date) -> LeavePlan | None:
     start = st.date_input("Leave start", value=None, format=DATE_INPUT_FORMAT, key=f"{key}_start")
     end = st.date_input("Leave end", value=None, format=DATE_INPUT_FORMAT, key=f"{key}_end")
     selection = st.selectbox("Leave type", list(_LEAVE_TYPES), key=f"{key}_type")
-    approved = selection != "Personal" and st.checkbox("Approved", key=f"{key}_{selection}")
+    approved = False
+    certificate = False
+    if selection == "OD":
+        if state.rule_pack.od.enabled:
+            approved = st.checkbox("Approved", key=f"{key}_od")
+        else:
+            st.warning(OD_NOT_RECOGNISED)
     if selection == "Medical":
-        st.caption("Medical leave counts as absence. Condonation has its own requirements.")
+        certificate = st.checkbox(
+            "I have a medical certificate for these days", key=f"{key}_medical"
+        )
+        st.write(
+            "Medical leave counts as absence. Your college decides whether to approve condonation."
+        )
     attend_until = st.date_input(
         "I’ll attend every class until (optional)",
         value=None,
         format=DATE_INPUT_FORMAT,
         key=f"{key}_until",
-        help="Scheduled classes after this date and before your leave are treated as missed.",
     )
-    inputs = (state.semester.id, evaluation_date, start, end, selection, approved, attend_until)
+    st.caption(
+        "Optional. Include this date: you'll attend every class up to and including it. "
+        "Leave blank to assume full attendance before the leave."
+    )
+    inputs = (
+        state.semester.id,
+        evaluation_date,
+        start,
+        end,
+        selection,
+        approved,
+        certificate,
+        attend_until,
+    )
     if st.button("Plan leave", type="primary"):
         st.session_state.planner_submission = inputs
     elif st.session_state.get("planner_submission") != inputs:
@@ -93,15 +116,15 @@ def _missed_classes(
 ) -> None:
     st.subheader(title)
     if not items:
-        st.caption("No scheduled classes missed.")
+        st.write("No scheduled classes missed.")
         return
     for item in items:
         label = unit.removesuffix("es" if unit == "classes" else "s") if item.periods == 1 else unit
         st.write(f"{item.date:{DATE_FORMAT}} · {names[item.subject_id]} · {item.periods} {label}")
-    show_math(traces[item.occurrence_id] for item in items)
+    show_math(title.lower(), (traces[item.occurrence_id] for item in items), subjects=names)
 
 
-def _recovery(recovery: RecoveryResult, names: dict[str, str], unit: str) -> None:
+def _recovery(recovery: RecoveryResult, subjects: dict[str, str]) -> None:
     st.subheader("Recovery")
     if recovery.date is not None:
         st.write(f"First recovery date · {recovery.date:{DATE_FORMAT}}")
@@ -114,44 +137,89 @@ def _recovery(recovery: RecoveryResult, names: dict[str, str], unit: str) -> Non
             "unknown": "Not enough information",
         }
         st.write(labels[recovery.status])
-    st.caption(recovery.reason)
-    if recovery.requirements:
-        st.write(
-            f"Additional attendance required as of {recovery.requirements_as_of:{DATE_FORMAT}}"
+    st.write(recovery.reason)
+    show_math(
+        "recovery",
+        [recovery.trace, *(requirement.trace for requirement in recovery.requirements)],
+        subjects=subjects,
+    )
+
+
+def _cutoff_verdict(state: BackupState, result: SimulationResult) -> None:
+    buckets = result.projected.buckets
+    failed = next(
+        (bucket for bucket in buckets if bucket.threshold_met_with_provisional_od is False), None
+    )
+    if failed is not None:
+        threshold = f"{number(failed.threshold_pct)}%"
+        subject = (
+            f" in {bucket_names(state)[failed.bucket_id]}"
+            if state.rule_pack.scope == "per_subject"
+            else ""
         )
-        for requirement in recovery.requirements:
-            name = names[requirement.bucket_id]
-            periods = requirement.required_periods
-            st.write(f"{name} · {'Unknown' if periods is None else f'{periods} {unit}'}")
-    show_math([recovery.trace, *(requirement.trace for requirement in recovery.requirements)])
+        estimate = " in the worst case" if failed.quality == "estimate" else ""
+        st.error(
+            f"❌ This leave would leave you below {threshold}{subject} "
+            f"at the exam cutoff{estimate}."
+        )
+    elif not buckets or any(bucket.threshold_met is None for bucket in buckets):
+        st.info("Confirm your attendance totals to check this leave against the exam cutoff.")
+    elif not all(bucket.threshold_met_without_provisional_od for bucket in buckets):
+        st.warning(
+            "⚠ This leave meets the threshold at the exam cutoff only if your OD is confirmed."
+        )
+    else:
+        st.success("✅ You can take this leave, if you attend every class after it")
+    st.write(
+        "This projection checks the attendance threshold. "
+        "Only your college confirms exam eligibility."
+    )
 
 
 def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePlan) -> None:
     rules = state.rule_pack
     names = bucket_names(state)
+    subjects = {subject.id: subject.name for subject in state.timetable.subjects}
     unit = "classes" if rules.counting.mode == "sessions" else "periods"
     end = result.post_leave or result.projected
     st.subheader("Projected result")
-    render_status(end, rules, names, prefix="At the end of leave · ")
-    if end.evaluated_at != result.projected.evaluated_at:
-        render_status(result.projected, rules, names, prefix="At the exam cutoff · ")
-    for warning in result.warnings:
-        st.caption(warning)
+    _cutoff_verdict(state, result)
 
-    for before, after, projected in zip(
-        result.baseline.buckets, end.buckets, result.projected.buckets, strict=True
+    for title, dashboard, is_cutoff in (
+        (
+            f"Projected at exam cutoff ({result.projected.evaluated_at:%d/%m}), "
+            "if you attend every remaining class",
+            result.projected,
+            True,
+        ),
+        ("Temporary dip right after leave", end, False),
     ):
-        st.subheader(names[before.bucket_id])
-        st.write(f"**Before · {result.baseline.evaluated_at:{DATE_FORMAT}}**")
-        render_bucket(before, rules, include_capacity=False)
-        st.write(f"**After leave · {end.evaluated_at:{DATE_FORMAT}}**")
-        render_bucket(after, rules, include_capacity=False)
-        if end.evaluated_at != result.projected.evaluated_at:
-            st.write(f"**At the exam cutoff · {result.projected.evaluated_at:{DATE_FORMAT}}**")
-            render_bucket(projected, rules, include_capacity=False)
+        st.subheader(title)
+        ordered = sorted(dashboard.buckets, key=lambda bucket: bucket.threshold_met is not False)
+        condonation_bucket = next(
+            (bucket for bucket in ordered if bucket.in_condonation_band), None
+        )
+        for bucket in ordered:
+            name = names[bucket.bucket_id]
+            subject = name if rules.scope == "per_subject" else None
+            stage = "at the exam cutoff" if is_cutoff else "right after leave"
+            render_bucket(
+                bucket,
+                rules,
+                f"{name.lower() if subject is None else name} {stage}",
+                subjects=subjects,
+                subject=subject,
+                show_condonation=bucket is condonation_bucket,
+                cutoff=is_cutoff,
+                heading=subject,
+            )
+    for warning in dict.fromkeys(result.warnings):
+        if warning != OD_NOT_RECOGNISED and not any(
+            warning.startswith(f"{bucket.bucket_id}: ") for bucket in result.projected.buckets
+        ):
+            st.write(warning)
 
     traces = {trace.inputs["occurrence_id"]: trace for trace in result.traces}
-    subjects = {subject.id: subject.name for subject in state.timetable.subjects}
     _missed_classes(
         "Classes missed during leave", result.missed_occurrences, subjects, traces, unit
     )
@@ -160,7 +228,7 @@ def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePl
             "Absences before leave", result.pre_leave_missed_occurrences, subjects, traces, unit
         )
     if result.recovery is not None:
-        _recovery(result.recovery, names, unit)
+        _recovery(result.recovery, subjects)
 
 
 def render_planner(

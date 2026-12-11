@@ -78,7 +78,7 @@ def test_setup_app_starts_without_errors() -> None:
     assert (
         "Your data is processed temporarily in server memory during this session and is never "
         "saved, logged or shared."
-    ) in [item.value for item in app.caption]
+    ) in [item.value for item in app.markdown]
     assert [header.value for header in app.header] == [
         "1. Rules",
         "2. Semester",

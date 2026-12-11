@@ -4,7 +4,7 @@ from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 
 def _parse_percentage(value: object) -> Decimal:
@@ -155,10 +155,15 @@ class CondonationRules(StrictModel):
 
     enabled: bool
     minimum_pct: Percentage | None = Field(default=None, ge=0, le=100, decimal_places=2)
-    grounds: list[str] = Field(default_factory=list)
+    grounds: tuple[str, ...] = ()
     fee_inr: int | None = Field(default=None, ge=0)
     requires_approval: bool = True
     requires_certificate: bool = True
+
+    @field_validator("grounds", mode="before")
+    @classmethod
+    def _accept_list(cls, value: object) -> object:
+        return tuple(value) if isinstance(value, list) else value
 
 
 class ODRules(StrictModel):
@@ -353,6 +358,7 @@ class BucketResult(StrictModel):
     display_pct: Percentage | None = None
     worst_case_pct: Percentage | None = None
     best_case_pct: Percentage | None = None
+    unrecorded_only_count: int | None = Field(default=None, gt=0)
     threshold_pct: Percentage = Field(ge=0, le=100)
     margin_periods: Decimal | None
     class_weight: int | None = Field(default=None, gt=0)
@@ -361,6 +367,14 @@ class BucketResult(StrictModel):
     safe_skip_periods: int | None = Field(ge=0)
     safe_skip_classes: int | None = Field(default=None, ge=0)
     next_class_skip_count: int | None = Field(ge=0)
+    provisional_next_class_skip_count: int | None = Field(default=None, ge=0)
+    counted_with_provisional_od: int | None = Field(default=None, ge=0)
+    od_confirmation_needed: bool = False
+    threshold_met: bool | None = None
+    threshold_met_without_provisional_od: bool | None = None
+    threshold_met_with_provisional_od: bool | None = None
+    short_by_classes: int | None = Field(default=None, ge=0)
+    recovery_class_count: int | None = Field(default=None, ge=0)
     buffer_threshold_pct: Percentage | None = Field(default=None, ge=0, le=100)
     buffer_margin_periods: Decimal | None = None
     buffer_margin_classes: Decimal | None = None

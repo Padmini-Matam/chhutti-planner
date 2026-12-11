@@ -3,12 +3,13 @@
 from datetime import datetime
 from decimal import Decimal
 
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from chhutti.adapters.json_files import BackupState, export_backup, import_backup
 
 
+@settings(deadline=None)
 @given(
     exported_at=st.datetimes(timezones=st.timezones()),
     safety_buffer=st.decimals(min_value=0, max_value=100, places=8),

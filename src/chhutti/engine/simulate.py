@@ -23,7 +23,7 @@ from chhutti.engine.models import (
     Subject,
 )
 from chhutti.engine.rules import round_for_eligibility
-from chhutti.engine.schedule import Occurrence
+from chhutti.engine.schedule import Occurrence, ScheduledClassList
 
 _FORECAST = "Assumes attendance at scheduled classes unless marked as missed in the forecast."
 _PRE_LEAVE = "Classes after attend-until and before the start of leave are counted as missed."
@@ -266,7 +266,7 @@ def _recover(
         assumptions.append(_WORST_CASE)
     passing_date = None
     basis = start.evaluated_at
-    walked = []
+    walked: list[Occurrence] = []
     status = "not before cutoff" if ends_at_cutoff else "not before horizon"
     reason = "The remaining schedule does not reach every normal threshold by the end date."
     if not buckets or any(a is None or t is None for a, t in totals.values()):
@@ -283,7 +283,7 @@ def _recover(
                     a, t = totals[key]
                     assert a is not None and t is not None
                     totals[key] = (a + item.weight, t + item.weight)
-                    walked.append((item.date, item.occurrence_id, key, item.weight))
+                    walked.append(item)
                 if all_pass():
                     passing_date = day
                     status = "found"
@@ -330,7 +330,7 @@ def _recover(
                 "thresholds_pct": thresholds,
                 "rounding": rules.rounding.eligibility,
                 "digits": rules.rounding.digits,
-                "attended_occurrences": walked,
+                "attended_occurrences": ScheduledClassList(tuple(walked)),
             },
             units="date",
             source=f"{rules.id} v{rules.version}, attendance ledger and schedule",
@@ -415,6 +415,8 @@ def simulate_leave(
             rule_pack,
             subjects=subjects,
             safety_buffer_pp=leave_plan.safety_buffer_pp,
+            upcoming_occurrences=upcoming,
+            exam_cutoff_date=exam_cutoff_date,
             od_cap_teaching_days=od_cap_teaching_days,
         )
 
@@ -470,12 +472,13 @@ def simulate_leave(
         for before, after in zip(baseline.buckets, projected.buckets, strict=True)
     ]
     leave_end = min(leave_plan.end_date, horizon)
-    post_leave = projected
+    post_leave = projected.model_copy(deep=True)
     if leave_end < horizon:
         post_leave = dashboard(apply_attendance_records(ledger, records, rule_pack, leave_end))
         for bucket in post_leave.buckets:
             for trace in bucket.traces:
                 trace.assumptions.extend(warnings)
+    warnings.extend(warning for warning in projected.warnings if warning not in baseline.warnings)
     recovery = _recover(
         post_leave,
         [item for item in upcoming if item.date > leave_end],

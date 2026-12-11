@@ -232,8 +232,12 @@ def test_removed_lab_bucket_is_reported_and_dashboard_uses_remaining_subject(
 
     assert result.dropped_snapshot_subject_ids == ("lab",)
     assert [bucket.subject_id for bucket in result.state.snapshot.buckets] == ["theory"]
-    assert _dashboard_status(result.state, date(2026, 9, 14)) == (
+    assert _dashboard_status(result.state, result.state.snapshot.as_of) == (
         "compliant" if keep_theory_history else "unknown"
+    )
+    # The replacement keeps theory history but the later theory class is unrecorded.
+    assert _dashboard_status(result.state, date(2026, 9, 14)) == (
+        "conditional" if keep_theory_history else "unknown"
     )
 
 

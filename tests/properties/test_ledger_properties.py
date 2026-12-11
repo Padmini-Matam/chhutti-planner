@@ -61,7 +61,9 @@ def cases(draw: st.DrawFn) -> Case:
     for index, (weight, status, approved) in enumerate(classes):
         day = START + timedelta(days=index // 2)
         occurrence_id = f"class-{index}@{day}"
-        schedule.append(Occurrence(occurrence_id, day, "lab", "lab", weight, "extra"))
+        schedule.append(
+            Occurrence(occurrence_id, day, "lab", "lab", weight, "extra", periods=weight)
+        )
         records.append(
             AttendanceRecord.model_validate(
                 {
