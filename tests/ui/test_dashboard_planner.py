@@ -204,6 +204,40 @@ def test_dashboard_warning_explains_the_unrecorded_class_scenarios() -> None:
     ]
 
 
+def test_dashboard_recovery_advice_uses_the_worst_case_for_a_range() -> None:
+    app = _sample()
+    _date(app, "As of", date(2026, 12, 18))
+    app.run()
+
+    assert not app.exception
+    assert (
+        "In the worst case, you're short by about 3 classes: "
+        "attend your next 9 classes to recover. "
+        "If you attended the unrecorded classes, update your attendance to see "
+        "whether you already meet the threshold."
+    ) in [item.value for item in app.markdown]
+
+
+def test_planner_shows_the_provisional_rule_note_immediately_after_the_verdict() -> None:
+    app = _sample()
+    note = "Provisional: 6 rules not yet confirmed (see details)"
+    assert [item.value for item in app.warning].count(note) == 1
+
+    _date(app, "Leave start", date(2026, 12, 21))
+    _date(app, "Leave end", date(2026, 12, 25))
+    _click(app, "Plan leave")
+
+    assert not app.exception
+    assert [item.value for item in app.warning].count(note) == 2
+    elements = [item.value for item in app.main if item.type in {"subheader", "success", "warning"}]
+    verdict = elements.index("Projected result")
+    assert elements[verdict : verdict + 3] == [
+        "Projected result",
+        "You can take this leave, if you attend every class after it",
+        note,
+    ]
+
+
 def test_marking_one_class_missed_leaves_the_other_class_unresolved() -> None:
     app = _sample()
     _date(app, "As of", date(2026, 12, 15))

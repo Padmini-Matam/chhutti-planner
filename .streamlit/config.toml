@@ -1,2 +1,11 @@
 [server]
 maxUploadSize = 1
+
+# Keep warning text at the body colour in both appearances.
+[theme.light]
+textColor = "#2f2d2b"
+yellowTextColor = "#2f2d2b"
+
+[theme.dark]
+textColor = "#edebe8"
+yellowTextColor = "#edebe8"
