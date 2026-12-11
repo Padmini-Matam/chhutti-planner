@@ -13,12 +13,17 @@ from chhutti.adapters.json_files import (
     export_backup,
     import_backup,
     scheduled_record_keys,
+    validate_restored_snapshot,
 )
+from chhutti.adapters.timetable_share import semester_reset_warning
 from chhutti.adapters.yaml_rules import load_rule_pack
 from chhutti.engine.models import RulePack, Semester
 from chhutti.engine.rules import build_custom_rule_pack, unverified_items
 from chhutti.samples import stanley_sample
 from chhutti.ui._session import (
+    DATE_FORMAT,
+    DATE_INPUT_FORMAT,
+    clear_prepared_backup,
     empty_state,
     save_state,
     unknown_snapshot,
@@ -207,17 +212,27 @@ def _render_semester(state: BackupState | None, rule: RulePack | None) -> None:
     semester = state.semester if state else None
     key = widget_key("semester", "dates")
     with st.form(key):
-        start = st.date_input("Start date", semester.start_date if semester else None)
+        start = st.date_input(
+            "Start date", semester.start_date if semester else None, format=DATE_INPUT_FORMAT
+        )
         start_error = st.empty()
-        end = st.date_input("End date", semester.end_date if semester else None)
+        end = st.date_input(
+            "End date", semester.end_date if semester else None, format=DATE_INPUT_FORMAT
+        )
         end_error = st.empty()
-        cutoff = st.date_input("Exam cutoff", semester.exam_cutoff_date if semester else None)
+        cutoff = st.date_input(
+            "Exam cutoff", semester.exam_cutoff_date if semester else None, format=DATE_INPUT_FORMAT
+        )
         cutoff_error = st.empty()
         entered_holidays = st.text_area(
-            "Holidays (one YYYY-MM-DD date per line)",
-            "\n".join(day.isoformat() for day in semester.holidays) if semester else "",
+            "Holidays (one DD/MM/YYYY date per line)",
+            "\n".join(day.strftime(DATE_FORMAT) for day in semester.holidays) if semester else "",
         )
         holiday_error = st.empty()
+        reset = semester is not None and st.checkbox(
+            "Reset my attendance", help="Required when changing the semester dates."
+        )
+        reset_warning = st.empty()
         submitted = st.form_submit_button("Save semester")
     if not submitted:
         return
@@ -238,22 +253,20 @@ def _render_semester(state: BackupState | None, rule: RulePack | None) -> None:
     try:
         holidays = sorted(
             {
-                date.fromisoformat(line.strip())
+                datetime.strptime(line.strip(), DATE_FORMAT).date()
                 for line in entered_holidays.splitlines()
                 if line.strip()
             }
         )
     except ValueError:
-        holiday_error.error("Enter each holiday as YYYY-MM-DD, for example 2026-12-25.")
+        holiday_error.error("Enter each holiday as DD/MM/YYYY, for example 25/12/2026.")
         return
     if any(not start <= holiday <= end for holiday in holidays):
         holiday_error.error("Enter holiday dates within the semester.")
         return
-    if state and state.snapshot.quality != "unknown" and not start <= state.snapshot.as_of <= end:
-        start_error.error(
-            "The saved attendance date must be within the semester. "
-            "You can clear the snapshot in step 4."
-        )
+    warning = semester_reset_warning(semester, start, end, cutoff) if semester else None
+    if warning and not reset:
+        reset_warning.warning(f"{warning}. Select Reset my attendance to save these dates.")
         return
     updated = Semester(
         id=semester.id if semester else uuid4().hex,
@@ -271,56 +284,73 @@ def _render_semester(state: BackupState | None, rule: RulePack | None) -> None:
             empty_state(updated, rule), "Semester saved.", "semester", "timetable", "snapshot"
         )
         return
-    snapshot = state.snapshot
-    if not start <= snapshot.as_of <= end:
+    if warning:
         snapshot = unknown_snapshot(rule, start, state.timetable.subjects)
-    applicable = scheduled_record_keys(
-        updated, state.timetable, rule, (record.date for record in state.records)
-    )
-    records = [
-        record
-        for record in state.records
-        if (record.occurrence_id, record.date, record.subject_id) in applicable
-    ]
+        records = []
+        leave_plans = [
+            plan for plan in state.leave_plans if start <= plan.start_date <= plan.end_date <= end
+        ]
+    else:
+        snapshot = state.snapshot
+        applicable = scheduled_record_keys(
+            updated, state.timetable, rule, (record.date for record in state.records)
+        )
+        records = [
+            record
+            for record in state.records
+            if (record.occurrence_id, record.date, record.subject_id) in applicable
+        ]
+        leave_plans = state.leave_plans
     save_state(
-        state.model_copy(update={"semester": updated, "snapshot": snapshot, "records": records}),
-        "Semester saved.",
+        state.model_copy(
+            update={
+                "semester": updated,
+                "snapshot": snapshot,
+                "records": records,
+                "leave_plans": leave_plans,
+            }
+        ),
+        "Semester saved. Attendance reset for the new semester." if warning else "Semester saved.",
         "semester",
         "snapshot",
         "cancellations",
     )
 
 
-def _set_backup_downloaded(exported_at: datetime) -> None:
-    st.session_state.backup_downloaded_at = exported_at
+def _set_backup_downloaded() -> None:
+    clear_prepared_backup()
+    st.session_state.backup_downloaded_at = datetime.now(UTC)
 
 
-def _render_backup(state: BackupState | None) -> None:
+def _render_backup(state: BackupState | None, today: date) -> None:
     st.subheader("Backup")
     st.caption("Refreshing the page loses unsaved changes. Download a backup to keep your setup.")
     if state:
-        exported_at = datetime.now(UTC)
-        try:
-            data = export_backup(state.model_copy(update={"exported_at": exported_at}))
-        except ValueError as error:
-            st.error(str(error))
-        else:
+        if st.button("Prepare my backup"):
+            try:
+                st.session_state.prepared_backup = export_backup(
+                    state.model_copy(update={"exported_at": datetime.now(UTC)})
+                )
+            except ValueError as error:
+                st.error(str(error))
+        if data := st.session_state.get("prepared_backup"):
             st.download_button(
                 "Download my backup",
                 data,
                 file_name="my.chhutti-backup.json",
                 mime="application/json",
                 on_click=_set_backup_downloaded,
-                args=(exported_at,),
             )
         downloaded = st.session_state.get("backup_downloaded_at")
         if downloaded:
             local = downloaded.astimezone(ZoneInfo("Asia/Kolkata"))
-            st.caption(f"Last download requested {local:%d %b %Y, %H:%M} IST")
+            st.caption(f"Last download requested {local:{DATE_FORMAT}, %H:%M} IST")
     uploaded = st.file_uploader("Load my backup", type="json", key=widget_key("backup", "upload"))
+    st.caption("Max 256 KB")
     if uploaded is not None and st.button("Restore backup"):
         try:
             restored = import_backup(uploaded.getvalue())
+            validate_restored_snapshot(restored, today)
         except ValueError as error:
             st.error(str(error))
         else:
@@ -330,6 +360,7 @@ def _render_backup(state: BackupState | None) -> None:
 
 def render_setup(rule_dir: Path) -> None:
     """Render the complete setup and snapshot update flow."""
+    clear_prepared_backup()
     today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
     choices = {
         _STANLEY: load_rule_pack(rule_dir / "stanley-ou-2023.yaml"),
@@ -337,11 +368,17 @@ def render_setup(rule_dir: Path) -> None:
     }
     state = st.session_state.get("setup_state")
     st.title("Chhutti")
-    st.caption("Your data stays in this browser session; nothing is stored on a server.")
+    st.caption(
+        "Your data is processed temporarily in server memory during this session and is never "
+        "saved, logged or shared."
+    )
     notice = st.session_state.pop("setup_notice", None)
     if notice:
         st.success(notice)
-    if st.button("Try with sample data"):
+    load_sample = state is None or st.checkbox(
+        "Replace my semester with sample data", key=widget_key("semester", "sample_reset")
+    )
+    if st.button("Try with sample data", disabled=not load_sample) and load_sample:
         st.session_state.pop("custom_setup_rule", None)
         save_state(
             stanley_sample(choices[_STANLEY], today),
@@ -356,4 +393,4 @@ def render_setup(rule_dir: Path) -> None:
     render_timetable(state, rule)
     render_snapshot(state, today)
     render_cancellations(state, today)
-    _render_backup(state)
+    _render_backup(state, today)

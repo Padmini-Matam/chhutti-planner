@@ -11,8 +11,10 @@ from pydantic import ValidationError
 from chhutti.adapters.json_files import BackupState, scheduled_record_keys
 from chhutti.adapters.timetable_share import apply_timetable, export_timetable, preview_timetable
 from chhutti.engine.models import AttendanceRecord, RulePack, Semester, Slot, Subject, Timetable
-from chhutti.engine.schedule import expand_schedule
+from chhutti.engine.schedule import expand_schedule, last_counted_day
 from chhutti.ui._session import (
+    DATE_FORMAT,
+    DATE_INPUT_FORMAT,
     empty_state,
     save_state,
     unknown_snapshot,
@@ -29,6 +31,7 @@ def _render_import(state: BackupState | None, rule: RulePack) -> None:
         type="json",
         key=widget_key("timetable", "upload"),
     )
+    st.caption("Max 256 KB")
     if uploaded is None:
         return
     data = uploaded.getvalue()
@@ -41,10 +44,10 @@ def _render_import(state: BackupState | None, rule: RulePack) -> None:
     for label in (preview.college_label, preview.class_label):
         if label:
             st.text(label)
-    st.caption(f"{preview.start_date:%d %b %Y} to {preview.end_date:%d %b %Y}")
-    st.caption(f"Exam cutoff · {preview.exam_cutoff_date:%d %b %Y} · {preview.timezone}")
+    st.caption(f"{preview.start_date:{DATE_FORMAT}} to {preview.end_date:{DATE_FORMAT}}")
+    st.caption(f"Exam cutoff · {preview.exam_cutoff_date:{DATE_FORMAT}} · {preview.timezone}")
     if preview.holidays:
-        st.caption("Holidays · " + ", ".join(day.isoformat() for day in preview.holidays))
+        st.caption("Holidays · " + ", ".join(day.strftime(DATE_FORMAT) for day in preview.holidays))
     st.dataframe(
         [
             {
@@ -232,6 +235,35 @@ def _save_rows(rows: pd.DataFrame, state: BackupState) -> None:
     )
 
 
+def _render_add_class(state: BackupState) -> None:
+    st.subheader("Add a class")
+    with st.form(widget_key("timetable", "add_class")):
+        subject = st.text_input("Subject")
+        kind = st.selectbox("Kind", ["theory", "lab"])
+        weekday = st.selectbox("Weekday", _WEEKDAYS)
+        start = st.time_input("Start time", value=None)
+        end = st.time_input("End time", value=None)
+        periods = st.number_input(
+            "Periods", min_value=1, value=None, help="Leave blank to use the rule pack's default."
+        )
+        submitted = st.form_submit_button("Add class")
+    if submitted:
+        row = pd.DataFrame(
+            [
+                (
+                    subject,
+                    kind,
+                    weekday,
+                    start and start.isoformat(),
+                    end and end.isoformat(),
+                    periods,
+                )
+            ],
+            columns=_COLUMNS,
+        )
+        _save_rows(pd.concat([_editor_rows(state.timetable), row], ignore_index=True), state)
+
+
 def render_timetable(state: BackupState | None, rule: RulePack | None) -> None:
     """Offer imported or manually entered weekly timetables and class-only export."""
     st.header("3. Timetable")
@@ -242,6 +274,8 @@ def render_timetable(state: BackupState | None, rule: RulePack | None) -> None:
     if method == "Import a class timetable":
         _render_import(state, rule)
     elif state:
+        _render_add_class(state)
+        st.subheader("Review and edit classes")
         st.caption(
             "Add one row per weekly class. Enter times as HH:MM and leave periods blank "
             "to use the rule pack's default."
@@ -288,7 +322,8 @@ def render_cancellations(state: BackupState | None, today: date) -> None:
         st.info("Add your classes to see the upcoming schedule.")
         return
     semester, timetable, rule = state.semester, state.timetable, state.rule_pack
-    if today > semester.exam_cutoff_date:
+    last = last_counted_day(semester, rule)
+    if last is None or today > last:
         st.info("There are no upcoming classes before the exam cutoff.")
         return
     earliest = max(today, semester.start_date)
@@ -296,7 +331,8 @@ def render_cancellations(state: BackupState | None, today: date) -> None:
         "Show a week of classes from",
         earliest,
         min_value=earliest,
-        max_value=semester.exam_cutoff_date,
+        max_value=last,
+        format=DATE_INPUT_FORMAT,
         key=widget_key("cancellations", "week"),
     )
     classes = expand_schedule(
@@ -304,7 +340,7 @@ def render_cancellations(state: BackupState | None, today: date) -> None:
         timetable,
         rule,
         start,
-        start + timedelta(days=min(6, (semester.exam_cutoff_date - start).days)),
+        start + timedelta(days=min(6, (last - start).days)),
     )
     if not classes:
         st.info("There are no scheduled classes in this week.")
@@ -321,7 +357,8 @@ def render_cancellations(state: BackupState | None, today: date) -> None:
         record = records.get(occurrence_id)
         suffix = " · Cancelled" if record and record.status == "cancelled" else ""
         labels[occurrence_id] = (
-            f"{item.date:%a %d %b} {starts:%H:%M} · {subjects[item.subject_id]}{suffix}"
+            f"{item.date:%a} {item.date:{DATE_FORMAT}} {starts:%H:%M} · "
+            f"{subjects[item.subject_id]}{suffix}"
         )
     occurrence_id = st.selectbox(
         "Upcoming class",
@@ -334,7 +371,13 @@ def render_cancellations(state: BackupState | None, today: date) -> None:
     if selected.date <= state.snapshot.as_of and state.snapshot.quality != "unknown":
         st.caption("If this class affected your saved figures, ask for a corrected snapshot.")
     cancelled = record is not None and record.status == "cancelled"
-    if st.button("Unmark cancellation" if cancelled else "Mark as cancelled"):
+    has_attendance = record is not None and not cancelled
+    if has_attendance:
+        st.caption("This class already has an attendance entry.")
+    clicked = st.button(
+        "Unmark cancellation" if cancelled else "Mark as cancelled", disabled=has_attendance
+    )
+    if clicked and not has_attendance:
         if cancelled:
             records.pop(occurrence_id)
         else:

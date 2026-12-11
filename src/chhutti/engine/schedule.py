@@ -21,6 +21,29 @@ class Occurrence:
     source: Literal["weekly", "extra"]
 
 
+def last_counted_day(semester: Semester, rule_pack: RulePack) -> date | None:
+    """Return the final date allowed by the cutoff, or None for an empty window."""
+    ordinal = semester.exam_cutoff_date.toordinal() - int(not rule_pack.cutoff.inclusive)
+    return date.fromordinal(ordinal) if ordinal >= semester.start_date.toordinal() else None
+
+
+def validate_snapshot_date(
+    semester: Semester, rule_pack: RulePack, as_of: date, today: date
+) -> None:
+    """Require a snapshot date within the counted semester through today."""
+    last = last_counted_day(semester, rule_pack)
+    if last is None:
+        raise ValueError("There are no counted days before this semester's exam cutoff.")
+    latest = min(today, last)
+    if latest < semester.start_date:
+        raise ValueError("No attendance dates are available before the semester starts.")
+    if as_of > latest:
+        limit = "today" if today <= last else "the last counted day under your rules"
+        raise ValueError(f"Choose an attendance date on or before {latest:%d/%m/%Y} ({limit}).")
+    if as_of < semester.start_date:
+        raise ValueError(f"Choose an attendance date on or after {semester.start_date:%d/%m/%Y}.")
+
+
 def expand_schedule(
     semester: Semester,
     timetable: Timetable,
@@ -37,8 +60,10 @@ def expand_schedule(
         raise ValueError("timetable belongs to a different semester")
 
     first = max(start, semester.start_date)
-    cutoff = semester.exam_cutoff_date.toordinal() - int(not rule_pack.cutoff.inclusive)
-    last = min(end.toordinal(), cutoff)
+    cutoff = last_counted_day(semester, rule_pack)
+    if cutoff is None:
+        return ()
+    last = min(end, cutoff).toordinal()
     kinds = {subject.id: subject.kind for subject in timetable.subjects}
     holidays = set(semester.holidays)
     classes: list[tuple[time, Occurrence]] = []

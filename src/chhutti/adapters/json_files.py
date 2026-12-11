@@ -16,7 +16,7 @@ from chhutti.engine.models import (
     StrictModel,
     Timetable,
 )
-from chhutti.engine.schedule import expand_schedule
+from chhutti.engine.schedule import expand_schedule, validate_snapshot_date
 
 BACKUP_KIND = "chhutti-backup"
 
@@ -93,3 +93,25 @@ def import_backup(data: bytes) -> BackupState:
                 "(unknown occurrence ID or mismatched date or subject)"
             )
     return state
+
+
+def validate_restored_snapshot(state: BackupState, today: date) -> None:
+    """Check the backup's opening snapshot against its own calendar and rule pack."""
+    snapshot = state.snapshot
+    # An unknown baseline carries no attendance figures and may mark a future semester start.
+    if snapshot.quality != "unknown":
+        try:
+            validate_snapshot_date(state.semester, state.rule_pack, snapshot.as_of, today)
+        except ValueError as error:
+            raise ValueError(f"Invalid backup snapshot date. {error}") from error
+
+    subjects = {subject.id for subject in state.timetable.subjects}
+    # A per-subject setup has no subject buckets until a timetable is added.
+    if not subjects and snapshot.quality == "unknown" and snapshot.scope == "aggregate":
+        return
+    if snapshot.scope != state.rule_pack.scope:
+        raise ValueError("The backup snapshot's attendance scope does not match its rule pack.")
+    if snapshot.scope == "per_subject" and any(
+        bucket.subject_id not in subjects for bucket in snapshot.buckets
+    ):
+        raise ValueError("The backup snapshot contains a subject missing from its timetable.")

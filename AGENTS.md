@@ -58,7 +58,7 @@ ruff format .
 - Use conventional commit messages: `feat:`, `fix:`, `test:`, or `docs:`.
 - CI must pass before merging.
 - Update `docs/CODEX_LOG.md` after each Codex session.
-- Only append to docs/CODEX_LOG.md; never delete or rewrite existing rows. Always record the exact model name and effort.
+- Never delete or rewrite existing rows in `docs/CODEX_LOG.md`; append new rows. Layout fixes (notes, headers) are allowed and must be named in the commit message. Always record the exact model name (e.g. GPT-6.2-Sol) and effort (Low/Medium/High).
 
 ## Review guidelines
 

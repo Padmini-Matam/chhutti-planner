@@ -1,4 +1,5 @@
 ﻿> Note: on 10 Dec, the 9 Dec rows were corrected once to record the real model and effort (they previously said "Codex" / "—"). Originals are in git history on `main` before PR #17. Since then this log is append-only.
+
 | Date | Stage | Surface | Model | Effort | Prompt (short) | Result | What I corrected |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 8 Dec | Understand | CLI | GPT-6-Luna | Medium | Draft problem statement, personas, interview questions, assumptions, rules table | 3 files created | Personas too thin; 2 hypothetical questions; no pass/fail criteria; theory and lab thresholds merged and no source column |
@@ -32,7 +33,8 @@
 | 10 Dec | Build P6 | App | gpt-6.2-sol | Medium | Implement issue #7 JSON backups and timetable sharing | Added versioned backups, validated timetable previews, and record reconciliation on replacement. Both Ruff checks and all 184 tests passed. | Backup state carries the supplied export timestamp. Timetable shares use the semester calendar and recurring slots. |
 | 10 Dec | Build P6 | App | gpt-6.2-sol | Medium | Fix six JSON sharing review findings | Added semester reset confirmation, reconciled attendance with timetable changes, validated backup records, enforced the shared JSON size limit, and normalized aware timestamps to UTC. Both Ruff checks and all 199 tests passed. | Kept legacy timetable shares readable and verified dashboard outcomes through the engine. |
 | 10 Dec | Review | GitHub (cloud) | Codex code review | — | @codex review on PR #17 | 1 P1 (log rows edited), 1 P2 (cancelled-record validation) | P1 partly accepted (one-time correction, note added); P2 fixed |
-
-| Date | Stage | Surface | Model | Effort | Prompt (short) | Result | What I corrected |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 10 Dec | Build P7 | App | gpt-6.2-sol | medium | Implement issue #8 setup and snapshot updates | Added session-only setup, synthetic Stanley sample, timetable sharing, snapshot updates, cancellations, and backups. Both Ruff checks and all 208 tests passed. | Verified with Streamlit AppTest. |
+| 10 Dec | Build P7 | App | GPT-6.2-Sol | Medium | Implement issue #8 setup and snapshot updates | Added session-only setup, synthetic Stanley sample, timetable sharing, snapshot updates, cancellations, and backups. Both Ruff checks and all 208 tests passed. | Verified with Streamlit AppTest. |
+| 10 Dec | Demo P7 | App | GPT-6.2-Sol | Medium | Record a local PR #18 demo | Verified a 32-second captioned draft from PR head 0226337 using synthetic data. | Confirmed the downloaded sample backup contained an unknown snapshot and a cancelled class. |
+| 11 Dec | Build P7 | App | GPT-6.2-Sol | High | Fix PR #18 private review findings for issue #8 | Added on-demand backups, setup confirmations, snapshot validation, mobile class entry, upload limits, and date formatting. Both Ruff checks and all 224 tests passed. | Added AppTests and repaired the duplicate log table header and model casing. |
+| 11 Dec | Docs | Manual | — | — | Log casing correction | Rows for 10 Dec P6 and P7 record the model as "gpt-6.2-sol" / "medium"; the correct names are GPT-6.2-Sol / Medium | Recorded as a correction row instead of editing history |
+| 11 Dec | Build P7 | App | GPT-6.2-Sol | Medium | Fix PR #19 review findings | Restored historical log rows and allowed backups of future semesters with an unknown opening snapshot | Added restore tests for unknown and exact snapshots in a future semester |

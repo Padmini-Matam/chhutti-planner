@@ -8,7 +8,14 @@ from pydantic import ValidationError
 
 from chhutti.adapters.json_files import BackupState
 from chhutti.engine.models import AttendanceBucket, AttendanceSnapshot, PeriodRange
-from chhutti.ui._session import save_state, validation_message, widget_key
+from chhutti.engine.schedule import last_counted_day, validate_snapshot_date
+from chhutti.ui._session import (
+    DATE_FORMAT,
+    DATE_INPUT_FORMAT,
+    save_state,
+    validation_message,
+    widget_key,
+)
 
 _Quality = Literal["exact", "estimate", "unknown"]
 _CHOICES: dict[str, _Quality] = {
@@ -97,7 +104,7 @@ def render_snapshot(state: BackupState | None, today: date) -> None:
         st.info("Add your subjects to the timetable first.")
         return
     snapshot = state.snapshot
-    st.caption(f"Saved snapshot · {snapshot.quality.capitalize()} · {snapshot.as_of:%d %b %Y}")
+    st.caption(f"Saved snapshot · {snapshot.quality.capitalize()} · {snapshot.as_of:{DATE_FORMAT}}")
     key = widget_key("snapshot", "fields")
     labels = list(_CHOICES)
     selection = st.radio(
@@ -107,25 +114,28 @@ def render_snapshot(state: BackupState | None, today: date) -> None:
         key=f"{key}_quality",
     )
     quality = _CHOICES[selection]
+    last = last_counted_day(state.semester, rule)
     as_of = st.date_input(
         "Attendance as of",
-        snapshot.as_of
-        if snapshot.source != "Setup"
-        else min(max(today, state.semester.start_date), state.semester.end_date),
+        min(max(today, state.semester.start_date), last)
+        if snapshot.source == "Setup" and last is not None
+        else snapshot.as_of,
         key=f"{key}_date",
+        format=DATE_INPUT_FORMAT,
         help="Include attendance through this date. A new snapshot replaces the saved figures.",
     )
     date_error = st.empty()
+    unit = "classes" if rule.counting.mode == "sessions" else "periods"
     if quality in ("estimate", "unknown"):
         st.write("Message for your class in-charge")
-        day = as_of.isoformat() if as_of else "[date]"
+        day = as_of.strftime(DATE_FORMAT) if as_of else "[date]"
+        scope = "overall" if rule.scope == "aggregate" else "per subject"
+        od = ", including approved OD exclusions" if rule.od.enabled else ""
         st.code(
-            f"Could you please share my attended and total counted periods as of {day}, "
-            "per subject or overall as applicable, including approved OD exclusions?",
+            f"Could you please share my attended and total counted {unit} {scope} as of {day}{od}?",
             language=None,
             wrap_lines=True,
         )
-    unit = "class sessions" if rule.counting.mode == "sessions" else "periods"
     st.caption(f"Enter figures in {unit}, using the same units your college counts.")
 
     existing = {bucket.subject_id: bucket for bucket in snapshot.buckets}
@@ -152,12 +162,17 @@ def render_snapshot(state: BackupState | None, today: date) -> None:
         submitted = st.form_submit_button("Save attendance snapshot")
     if not submitted:
         return
-    date_valid = as_of is not None and state.semester.start_date <= as_of <= state.semester.end_date
-    if not date_valid:
-        date_error.error("Choose an attendance date within the semester.")
     for placeholder, message in errors:
         placeholder.error(message)
-    if errors or not date_valid:
+    if as_of is None:
+        date_error.error("Choose an attendance date.")
+        return
+    try:
+        validate_snapshot_date(state.semester, rule, as_of, today)
+    except ValueError as error:
+        date_error.error(str(error))
+        return
+    if errors:
         return
     try:
         updated = AttendanceSnapshot(
