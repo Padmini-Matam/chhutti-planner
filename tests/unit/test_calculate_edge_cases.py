@@ -239,7 +239,12 @@ def test_mixed_subject_prefix_stops_at_first_failed_class_and_respects_cutoff() 
     assert lab.next_class_skip_count == 0  # 17/23 rounds to 74, below 80.
     assert maths.next_class_skip_count == 2
     assert result.next_class_skip_count == result.buffer_next_class_skip_count == 1
-    assert [item[0] for item in result.traces[0].inputs["upcoming"]] == ["first", "second", "third"]
+    trace_classes = result.traces[0].inputs["upcoming"]
+    assert [item.occurrence_id for item in trace_classes.occurrences] == [
+        "first",
+        "second",
+        "third",
+    ]
 
 
 def test_zero_threshold_capacity_depends_only_on_schedule() -> None:
@@ -339,6 +344,38 @@ def test_unconfirmed_od_cap_keeps_snapshot_exclusions(attended: int) -> None:
     trace = next(trace for trace in bucket.traces if trace.metric == "T")
     assert trace.inputs["excluded_od_periods"] == 4
     assert trace.value == 100
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_od_dependent_skips_preserve_only_a_provisional_allowance(approved: bool) -> None:
+    rules = build_custom_rule_pack(
+        minimum_pct=75, scope="aggregate", lab_periods=3, od_enabled=True
+    )
+    day = AS_OF + timedelta(days=1)
+    future = day + timedelta(days=1)
+    od_class = Occurrence("od", day, "lab", "lab", 7, "weekly")
+    upcoming = [
+        Occurrence("one", future, "maths", "theory", 1, "weekly"),
+        Occurrence("two", future, "maths", "theory", 1, "weekly"),
+        Occurrence("three", future, "lab", "lab", 3, "weekly"),
+    ]
+    record = AttendanceRecord(
+        occurrence_id="od", date=day, subject_id="lab", status="od", approved=approved
+    )
+    ledger = build_ledger(snapshot_for(78, 100), [record], [od_class, *upcoming], rules, day)
+    result = calculate_dashboard(ledger, rules, upcoming_occurrences=upcoming)
+    (bucket,) = result.buckets
+    assert bucket.od_confirmation_needed
+    assert bucket.threshold_met is approved
+    assert bucket.threshold_met_without_provisional_od is False
+    assert bucket.threshold_met_with_provisional_od is True
+    assert (
+        bucket.safe_skip_periods
+        == bucket.next_class_skip_count
+        == result.next_class_skip_count
+        == 0
+    )
+    assert bucket.provisional_next_class_skip_count == 2
 
 
 @pytest.mark.parametrize("basis", ["calendar_days", "teaching_days"])

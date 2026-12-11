@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Context, Decimal
 from fractions import Fraction
+from math import ceil
 
 from chhutti.engine.ledger import LedgerBucket, LedgerResult, od_day_cap
 from chhutti.engine.models import (
@@ -15,8 +16,8 @@ from chhutti.engine.models import (
     RulePack,
     Subject,
 )
-from chhutti.engine.rules import round_for_eligibility, threshold_for_kind
-from chhutti.engine.schedule import Occurrence
+from chhutti.engine.rules import occurrence_weight, round_for_eligibility, threshold_for_kind
+from chhutti.engine.schedule import Occurrence, ScheduledClassList
 
 
 @dataclass(frozen=True)
@@ -244,6 +245,10 @@ def _calculate_bucket(
     if estimated:
         assumptions.append("Skip advice uses the ledger's worst feasible attendance totals.")
         warnings.append(f"{bucket_id}: attendance results are estimates.")
+    if bucket.unknown_records:
+        assumptions.append(
+            "Unresolved classes count as missed in the worst case and attended in the best case."
+        )
     if od_condition:
         assumptions.append("Uses the ledger totals with approved OD periods excluded.")
     if bucket.unapproved_od_periods:
@@ -264,6 +269,18 @@ def _calculate_bucket(
     worst_pct = display_pct if estimated else None
     best_pct = (
         round_for_eligibility(best_raw, "half_up", display_digits) if best_raw is not None else None
+    )
+    opening = bucket.opening
+    unrecorded_only_count = (
+        bucket.unknown_records
+        if bucket.unknown_records
+        and opening is not None
+        and opening.attended_periods is not None
+        and opening.counted_periods is not None
+        and opening.attended_range is None
+        and opening.counted_range is None
+        and bucket.opening_worst_case is None
+        else None
     )
     passes = eligibility is not None and eligibility >= threshold
     minimum = rules.condonation.minimum_pct
@@ -307,8 +324,17 @@ def _calculate_bucket(
         warnings.append(
             f"{bucket_id}: {attendance_description} is below the safety-buffer threshold."
         )
+    without_provisional = passes
+    if od_condition and attended is not None and counted is not None:
+        without_provisional = passes_threshold(
+            attended, counted + bucket.excluded_od_periods, threshold, rules
+        )
+    od_confirmation_needed = bool(od_condition) or depends_on_od
     normal = _capacity(totals, threshold, weight, rules)
     buffered = _capacity(totals, buffer_threshold, weight, rules)
+    short_by = None
+    if not passes and normal.margin is not None and normal.margin < 0 and weight is not None:
+        short_by = ceil(-Fraction(normal.margin) / weight)
     counts: dict[str, object] = {"A": attended, "T": counted}
     units = "weighted periods"
     ratio_formula = "100 * A / T, T > 0"
@@ -374,7 +400,16 @@ def _calculate_bucket(
                     f"Apply half_up to {ratio_formula} using the feasible estimate totals",
                     "percent",
                     "rounding.display_digits",
-                    {"A": case_a, "T": case_t, "digits": display_digits},
+                    {
+                        "A": case_a,
+                        "T": case_t,
+                        "digits": display_digits,
+                        **(
+                            {"unrecorded_classes": bucket.unknown_records}
+                            if bucket.unknown_records
+                            else {}
+                        ),
+                    },
                 )
             )
     if weight is not None:
@@ -389,6 +424,26 @@ def _calculate_bucket(
             )
         )
     capacity_inputs = {**counts, "w": weight, "class_label": label}
+    for kind, default_weight in (
+        ("theory", rules.counting.default_theory_periods),
+        ("lab", rules.counting.default_lab_periods),
+    ):
+        class_weight = occurrence_weight(rules, default_weight)
+        equivalent = (
+            None
+            if normal.margin is None
+            else round_for_eligibility(Fraction(normal.margin) / class_weight, "half_up", 2)
+        )
+        traces.append(
+            source.trace(
+                f"margin_{kind}_classes",
+                equivalent,
+                "Round (A - (threshold_pct / 100) * T) / w to two decimal places",
+                "class equivalents",
+                threshold_path,
+                {**counts, "threshold_pct": threshold, "w": class_weight},
+            )
+        )
     traces.extend(
         _capacity_traces(source, normal, threshold, threshold_path, capacity_inputs, rounding)
     )
@@ -403,6 +458,47 @@ def _calculate_bucket(
             buffered=True,
         )
     )
+    if short_by is not None:
+        traces.append(
+            source.trace(
+                "short_by_classes",
+                short_by,
+                "Round the exact deficit divided by the class weight up to a whole class",
+                "classes",
+                threshold_path,
+                {"margin_periods": normal.margin, "w": weight},
+            )
+        )
+    provisional_counted = None
+    if od_confirmation_needed:
+        provisional_totals = totals
+        if depends_on_od and attended is not None and counted is not None:
+            provisional_totals = attended, counted - possible_od
+        provisional_counted = provisional_totals[1] if provisional_totals else None
+        provisional = _capacity(provisional_totals, threshold, weight, rules)
+        traces.append(
+            source.trace(
+                "provisional_safe_skip_periods",
+                provisional.periods,
+                "Maximum additional counted absences if OD exclusions are confirmed",
+                units,
+                threshold_path,
+                {"A": attended, "T": provisional_counted},
+            )
+        )
+        for trace in traces:
+            if (
+                trace.metric
+                in {
+                    "safe_skip_periods",
+                    "safe_skip_classes",
+                    "buffer_safe_skip_periods",
+                    "buffer_safe_skip_classes",
+                }
+                and trace.value is not None
+            ):
+                trace.value = 0
+                trace.formula = "Allow zero additional absences until OD is confirmed"
     fee = rules.condonation.fee_inr if in_band else None
     if fee is not None:
         traces.append(
@@ -418,6 +514,9 @@ def _calculate_bucket(
                     "threshold_pct": threshold,
                     "eligibility_pct": eligibility_pct,
                     "configured_fee_inr": fee,
+                    "grounds": rules.condonation.grounds,
+                    "requires_approval": rules.condonation.requires_approval,
+                    "requires_certificate": rules.condonation.requires_certificate,
                 },
             )
         )
@@ -430,19 +529,35 @@ def _calculate_bucket(
         display_pct=display_pct,
         worst_case_pct=worst_pct,
         best_case_pct=best_pct,
+        unrecorded_only_count=unrecorded_only_count,
         threshold_pct=threshold,
         margin_periods=normal.margin,
         class_weight=weight,
         class_label=label,
         margin_classes=normal.class_margin,
-        safe_skip_periods=normal.periods,
-        safe_skip_classes=normal.classes,
+        safe_skip_periods=0
+        if od_confirmation_needed and normal.periods is not None
+        else normal.periods,
+        safe_skip_classes=0
+        if od_confirmation_needed and normal.classes is not None
+        else normal.classes,
         next_class_skip_count=None,
+        counted_with_provisional_od=provisional_counted,
+        od_confirmation_needed=od_confirmation_needed,
+        threshold_met=passes if raw is not None else None,
+        threshold_met_without_provisional_od=without_provisional if raw is not None else None,
+        threshold_met_with_provisional_od=(passes or depends_on_od) if raw is not None else None,
+        short_by_classes=short_by,
         buffer_threshold_pct=buffer_threshold,
         buffer_margin_periods=buffered.margin,
         buffer_margin_classes=buffered.class_margin,
-        buffer_safe_skip_periods=buffered.periods,
-        buffer_safe_skip_classes=buffered.classes,
+        buffer_safe_skip_periods=(
+            0 if od_confirmation_needed and buffered.periods is not None else buffered.periods
+        ),
+        buffer_safe_skip_classes=(
+            0 if od_confirmation_needed and buffered.classes is not None else buffered.classes
+        ),
+        close_to_line=passes and eligibility < buffer_threshold,
         in_condonation_band=in_band,
         conditional_fee_inr=fee,
         quality=bucket.quality,
@@ -458,14 +573,24 @@ def _prefix_count(
     rules: RulePack,
     *,
     buffered: bool,
+    provisional: bool = False,
 ) -> int | None:
     totals: dict[str, tuple[int, int, Decimal]] = {}
     for bucket in buckets:
+        if bucket.od_confirmation_needed and not provisional:
+            return 0
         threshold = bucket.buffer_threshold_pct if buffered else bucket.threshold_pct
         if bucket.A is not None and bucket.T and threshold is not None:
-            if not passes_threshold(bucket.A, bucket.T, threshold, rules):
+            counted = (
+                bucket.counted_with_provisional_od
+                if provisional and bucket.od_confirmation_needed
+                else bucket.T
+            )
+            if counted is None:
+                return None
+            if not passes_threshold(bucket.A, counted, threshold, rules):
                 return 0
-            totals[bucket.bucket_id] = (bucket.A, bucket.T, threshold)
+            totals[bucket.bucket_id] = (bucket.A, counted, threshold)
     if not totals or len(totals) != len(buckets):
         return None
     for index, occurrence in enumerate(upcoming):
@@ -484,7 +609,7 @@ def _prefix_traces(
     source = _TraceSource(
         f"{rules.id} v{rules.version}, attendance ledger and upcoming schedule",
         (
-            "All occurrences in the prefix are missed and add only to counted periods.",
+            "Assumes you miss each class in order. These classes add only to the counted total.",
             "Uses the same conservative totals as the attendance results.",
         ),
     )
@@ -493,7 +618,11 @@ def _prefix_traces(
         trace = source.trace(
             "buffer_next_class_skip_count" if buffered else "next_class_skip_count",
             _prefix_count(buckets, upcoming, rules, buffered=buffered),
-            "Longest consecutive prefix whose additional absences pass every enforced bucket",
+            (
+                "Allow zero additional absences until OD is confirmed"
+                if any(bucket.od_confirmation_needed for bucket in buckets)
+                else "Count successive scheduled absences until the first threshold would fail"
+            ),
             "classes",
             "rounding.eligibility and cutoff.inclusive",
             {
@@ -507,11 +636,66 @@ def _prefix_traces(
                 },
                 "rounding": rules.rounding.eligibility,
                 "digits": rules.rounding.digits,
-                "upcoming": [(o.occurrence_id, o.subject_id, o.weight) for o in upcoming],
+                "upcoming": ScheduledClassList(tuple(upcoming)),
             },
         )
         traces.append(trace)
     return traces[0], traces[1]
+
+
+def _add_class_recovery(
+    bucket: BucketResult, upcoming: Sequence[Occurrence], rules: RulePack
+) -> None:
+    if bucket.threshold_met is not False or bucket.A is None or bucket.T is None:
+        return
+    attended, counted = bucket.A, bucket.T
+    weights: list[int] = []
+    additional_periods = 0
+    exact_deficit = -Fraction(bucket.margin_periods) if bucket.margin_periods is not None else 0
+    for occurrence in upcoming:
+        weights.append(occurrence.weight)
+        additional_periods += occurrence.weight
+        if (
+            bucket.bucket_id == "aggregate"
+            and bucket.short_by_classes is None
+            and 0 < exact_deficit <= additional_periods
+        ):
+            bucket.short_by_classes = len(weights)
+            bucket.traces.append(
+                _TraceSource(
+                    f"{rules.id} v{rules.version}, attendance ledger and upcoming schedule"
+                ).trace(
+                    "short_by_classes",
+                    bucket.short_by_classes,
+                    "Count the next class weights that cover the exact deficit",
+                    "classes",
+                    "counting.mode",
+                    {"margin_periods": bucket.margin_periods, "class_weights": weights.copy()},
+                )
+            )
+        attended += occurrence.weight
+        counted += occurrence.weight
+        if passes_threshold(attended, counted, bucket.threshold_pct, rules):
+            bucket.recovery_class_count = len(weights)
+            break
+    bucket.traces.append(
+        _TraceSource(
+            f"{rules.id} v{rules.version}, attendance ledger and upcoming schedule",
+            ("Attend every class in order, using each class's scheduled weight.",),
+        ).trace(
+            "recovery_class_count",
+            bucket.recovery_class_count,
+            "Count the next attended classes needed to reach the normal threshold",
+            "classes",
+            "rounding.eligibility and cutoff.inclusive",
+            {
+                "A": bucket.A,
+                "T": bucket.T,
+                "threshold_pct": bucket.threshold_pct,
+                "class_weights": weights,
+            },
+        )
+    )
 
 
 def calculate_dashboard(
@@ -573,10 +757,20 @@ def calculate_dashboard(
 
     od = _od_policy(ledger, rule_pack, od_cap_teaching_days)
     warnings = [*ledger.warnings, *od.warnings]
-    buckets = [
-        _calculate_bucket(bucket, rule_pack, subject, buffer, class_weight, label, od, warnings)
-        for subject, bucket in enforced
-    ]
+    buckets = []
+    for subject, bucket in enforced:
+        weight, class_kind = class_weight, label
+        if subject is not None and weight is None:
+            counting = rule_pack.counting
+            default_weight = (
+                counting.default_lab_periods
+                if subject.kind == "lab"
+                else counting.default_theory_periods
+            )
+            weight, class_kind = occurrence_weight(rule_pack, default_weight), subject.kind
+        buckets.append(
+            _calculate_bucket(bucket, rule_pack, subject, buffer, weight, class_kind, od, warnings)
+        )
     statuses = {bucket.status for bucket in buckets}
     overall = next(
         (
@@ -624,6 +818,19 @@ def calculate_dashboard(
             bucket.next_class_skip_count = normal.value
             bucket.buffer_next_class_skip_count = buffered.value
             bucket.traces.extend([normal, buffered])
+            if bucket.od_confirmation_needed:
+                bucket.provisional_next_class_skip_count = _prefix_count(
+                    [bucket], relevant, rule_pack, buffered=False, provisional=True
+                )
+                provisional_trace = normal.model_copy(deep=True)
+                provisional_trace.metric = "provisional_next_class_skip_count"
+                provisional_trace.formula = "Count successive missed classes if OD is confirmed"
+                provisional_trace.value = bucket.provisional_next_class_skip_count
+                provisional_trace.inputs["buckets"][bucket.bucket_id]["T"] = (
+                    bucket.counted_with_provisional_od
+                )
+                bucket.traces.append(provisional_trace)
+            _add_class_recovery(bucket, relevant, rule_pack)
         normal, buffered = _prefix_traces(buckets, upcoming, rule_pack)
         traces.extend([normal, buffered])
         next_skip, buffer_next_skip = normal.value, buffered.value

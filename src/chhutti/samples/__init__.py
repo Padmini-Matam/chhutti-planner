@@ -16,10 +16,41 @@ from chhutti.engine.models import (
 
 def stanley_sample(rule: RulePack, today: date) -> BackupState:
     """Build a made-up Stanley semester with classes still ahead of the demo date."""
+    return _sample(
+        rule,
+        today,
+        "sample-stanley",
+        "Made-up Stanley semester",
+        [AttendanceBucket(attended_periods=23, counted_periods=30)],
+    )
+
+
+def per_subject_sample(rule: RulePack, today: date) -> BackupState:
+    """Build an example where 40 of 50 classes were attended but a lab falls short."""
+    return _sample(
+        rule,
+        today,
+        "sample-per-subject",
+        "Made-up per-subject college",
+        [
+            AttendanceBucket(subject_id="maths", attended_periods=17, counted_periods=20),
+            AttendanceBucket(subject_id="programming", attended_periods=17, counted_periods=20),
+            AttendanceBucket(subject_id="programming-lab", attended_periods=6, counted_periods=10),
+        ],
+    )
+
+
+def _sample(
+    rule: RulePack,
+    today: date,
+    semester_id: str,
+    label: str,
+    buckets: list[AttendanceBucket],
+) -> BackupState:
     holidays = sorted({today + timedelta(days=12), date(2026, 12, 25), date(2027, 1, 1)})
     semester = Semester(
-        id="sample-stanley",
-        label="Made-up Stanley semester",
+        id=semester_id,
+        label=label,
         start_date=min(today - timedelta(weeks=6), holidays[0]),
         end_date=max(today + timedelta(weeks=8), holidays[-1]),
         exam_cutoff_date=today + timedelta(weeks=7),
@@ -70,8 +101,8 @@ def stanley_sample(rule: RulePack, today: date) -> BackupState:
         ),
         snapshot=AttendanceSnapshot(
             as_of=today - timedelta(days=1),
-            scope="aggregate",
-            buckets=[AttendanceBucket(attended_periods=23, counted_periods=30)],
+            scope=rule.scope,
+            buckets=buckets,
             quality="exact",
             source="Made-up sample figures",
         ),

@@ -1,0 +1,309 @@
+"""Cover the dashboard and leave planner through Streamlit's normal entry point."""
+
+from datetime import date
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from chhutti.engine.models import AttendanceBucket, AttendanceSnapshot, LeavePlan, PeriodRange
+
+_APP = Path(__file__).resolve().parents[2] / "app.py"
+_TODAY = date(2026, 12, 11)
+
+
+def _click(app: AppTest, label: str) -> AppTest:
+    return next(button for button in app.button if button.label == label).click().run()
+
+
+def _date(app: AppTest, label: str, value: date) -> None:
+    next(widget for widget in app.date_input if widget.label == label).set_value(value)
+
+
+def _sample(label: str = "Try with sample data") -> AppTest:
+    app = AppTest.from_file(str(_APP), default_timeout=20).run()
+    next(
+        widget for widget in app.checkbox if widget.label == "Use a different as-of date"
+    ).check().run()
+    _date(app, "As of", _TODAY)
+    return _click(app, label)
+
+
+def test_dashboard_shows_the_verdict_action_and_readable_calculation() -> None:
+    app = _sample()
+    assert not app.exception
+    assert "Dashboard" in [heading.value for heading in app.header]
+    assert "Meets the threshold, with little room for absences" in [
+        item.value for item in app.warning
+    ]
+    lines = [item.value for item in app.markdown]
+    assert "Attendance · 76.67%" in lines
+    assert "Normal threshold · 75%" in lines
+    assert "You can't miss any class right now." in lines
+    assert any("As of 11/12/2026" in line for line in lines)
+    assert any("rules not yet confirmed (see details)" in item.value for item in app.warning)
+    assert next(expander for expander in app.expander if expander.label == "Rule details").markdown
+    math = next(
+        item
+        for item in app.expander
+        if item.label == "Show the math for current overall attendance"
+    )
+    assert math.markdown[0].value == "23 periods attended ÷ 30 periods counted × 100 = 76.67%"
+    assert "must reach 75%" in math.markdown[1].value
+    assert any("Exact margin · 0.5 periods" in item.value for item in math.markdown)
+    assert math.table[0].value.columns.tolist() == ["Input", "Value"]
+    assert "Upcoming classes" not in math.table[0].value["Input"].tolist()
+    upcoming = next(
+        item for item in math.expander if item.label == "Upcoming classes · 21 classes, 35 periods"
+    )
+    assert [item.value for item in upcoming.markdown[:3]] == [
+        "14/12/2026 · Engineering Maths · 1 period",
+        "15/12/2026 · Programming · 1 period",
+        "17/12/2026 · Programming Lab · 3 periods",
+    ]
+    assert len(upcoming.markdown) == 21
+
+
+def test_failing_lab_is_named_in_a_red_alert_and_listed_first() -> None:
+    app = _sample("Made-up per-subject college")
+    assert not app.exception
+    assert app.error[0].value == (
+        "Programming Lab is at 60%, below 75%. Passing overall doesn't fix this."
+    )
+    assert app.subheader[0].value == "Programming Lab"
+    assert "Attendance · 60%" in [item.value for item in app.error]
+    assert "Short by about 2 classes; attend your next 6 Programming Lab classes to recover." in [
+        item.value for item in app.markdown
+    ]
+
+
+def test_stanley_plan_shows_immediate_impact_cutoff_projection_and_recovery() -> None:
+    app = _sample()
+    initial = app.session_state["setup_state"]
+    _date(app, "Leave start", date(2026, 12, 21))
+    _date(app, "Leave end", date(2026, 12, 25))
+    _click(app, "Plan leave")
+
+    assert not app.exception
+    assert not app.error
+    assert "Projected result" in [heading.value for heading in app.subheader]
+    lines = [item.value for item in app.markdown]
+    assert "21/12/2026 · Engineering Maths · 1 period" in lines
+    assert "22/12/2026 · Programming · 1 period" in lines
+    assert "24/12/2026 · Programming Lab · 3 periods" in lines
+    assert "Attendance · 70%" in lines
+    assert "Attendance · 81.54%" in lines
+    assert "First recovery date · 07/01/2027" in lines
+    fee_lines = [
+        line for line in [*lines, *(item.value for item in app.warning)] if "₹2000" in line
+    ]
+    assert fee_lines == [
+        "Below the normal 75%. Medical condonation may be possible: "
+        "needs certificate, approval and ₹2000."
+    ]
+    recovery_math = next(
+        item for item in app.expander if item.label == "Show the math for recovery"
+    )
+    recovery_classes = next(
+        item
+        for item in recovery_math.expander
+        if item.label == "Classes counted toward recovery · 6 classes, 10 periods"
+    )
+    assert recovery_classes.markdown[-1].value == "07/01/2027 · Programming Lab · 3 periods"
+    assert "You can take this leave, if you attend every class after it" in [
+        item.value for item in app.success
+    ]
+    headings = [item.value for item in app.subheader]
+    assert headings.index(
+        "Projected at exam cutoff (29/01), if you attend every remaining class"
+    ) < headings.index("Temporary dip right after leave")
+    assert app.session_state["setup_state"] == initial
+
+
+def test_attend_until_absences_are_shown_separately() -> None:
+    app = _sample()
+    _date(app, "Leave start", date(2026, 12, 21))
+    _date(app, "Leave end", date(2026, 12, 25))
+    _date(app, "I’ll attend every class until (optional)", date(2026, 12, 15))
+    _click(app, "Plan leave")
+
+    assert not app.exception
+    assert any("Include this date: you'll attend every class" in item.value for item in app.caption)
+    assert "Absences before leave" in [heading.value for heading in app.subheader]
+    assert "17/12/2026 · Programming Lab · 3 periods" in [item.value for item in app.markdown]
+
+
+def test_approved_od_forecast_excludes_periods_and_surfaces_the_unconfirmed_cap() -> None:
+    app = _sample()
+    next(widget for widget in app.selectbox if widget.label == "Leave type").select("OD").run()
+    next(widget for widget in app.checkbox if widget.label == "Approved").check()
+    _date(app, "Leave start", date(2026, 12, 21))
+    _date(app, "Leave end", date(2026, 12, 25))
+    _click(app, "Plan leave")
+
+    assert not app.exception
+    assert "Attendance · 80%" in [item.value for item in app.markdown]
+    assert "Safe skips · 0 until your OD is confirmed." in [item.value for item in app.markdown]
+    assert "If OD is confirmed, the provisional allowance is 2 scheduled classes." in [
+        item.value for item in app.markdown
+    ]
+    assert any("OD exclusions are provisional" in item.value for item in app.markdown)
+
+
+def test_unsupported_od_shows_the_rule_warning_in_the_planner() -> None:
+    app = _sample("Made-up per-subject college")
+    next(widget for widget in app.selectbox if widget.label == "Leave type").select("OD").run()
+    assert "OD is not recognised by this rule pack." in [item.value for item in app.warning]
+    _date(app, "Leave start", date(2026, 12, 21))
+    _date(app, "Leave end", date(2026, 12, 25))
+    _click(app, "Plan leave")
+    assert not app.exception
+    assert "OD is not recognised by this rule pack." in [item.value for item in app.warning]
+
+
+def test_missing_classes_use_worst_case_at_cutoff_until_attendance_is_recorded() -> None:
+    app = _sample()
+    state = app.session_state["setup_state"]
+    state.semester.exam_cutoff_date = date(2026, 12, 17)
+    _date(app, "As of", date(2026, 12, 15))
+    app.run()
+    assert "Since your last update (10/12)" in [item.value for item in app.subheader]
+    assert "Attendance estimate · 71.88% (worst case) to 78.13% (best case)" in [
+        item.value for item in app.markdown
+    ]
+    assert state.records == []
+
+    _date(app, "Leave start", date(2026, 12, 16))
+    _date(app, "Leave end", date(2026, 12, 16))
+    _click(app, "Plan leave")
+    assert "This leave would leave you below 75% at the exam cutoff in the worst case." in [
+        item.value for item in app.error
+    ]
+    _click(app, "I attended all of these")
+    assert not app.exception
+    assert "Attendance · 78.13%" in [item.value for item in app.markdown]
+    assert "Since your last update (10/12)" not in [item.value for item in app.subheader]
+    assert "You can take this leave, if you attend every class after it" in [
+        item.value for item in app.success
+    ]
+    assert [
+        (record.date.day, record.status) for record in app.session_state["setup_state"].records
+    ] == [(14, "present"), (15, "present")]
+
+
+def test_dashboard_warning_explains_the_unrecorded_class_scenarios() -> None:
+    app = _sample()
+    _date(app, "As of", date(2026, 12, 18))
+    app.run()
+
+    assert not app.exception
+    assert [item.value for item in app.warning if "below 75%" in item.value] == [
+        "In the worst case (if you missed all 3 unrecorded classes), you'd be at 65.71%, "
+        "below 75%. If you attended them, 80%. Medical condonation may be possible: "
+        "needs certificate, approval and ₹2000."
+    ]
+
+
+def test_marking_one_class_missed_leaves_the_other_class_unresolved() -> None:
+    app = _sample()
+    _date(app, "As of", date(2026, 12, 15))
+    app.run()
+    _click(app, "I missed this")
+    assert not app.exception
+    assert "Attendance estimate · 71.88% (worst case) to 75% (best case)" in [
+        item.value for item in app.markdown
+    ]
+    _click(app, "I attended all of these")
+    assert "Attendance · 75%" in [item.value for item in app.markdown]
+    assert [
+        (record.date.day, record.status) for record in app.session_state["setup_state"].records
+    ] == [(14, "absent"), (15, "present")]
+
+
+def test_medical_certificate_checkbox_does_not_imply_condonation_approval() -> None:
+    app = _sample()
+    next(widget for widget in app.selectbox if widget.label == "Leave type").select("Medical").run()
+    next(
+        widget
+        for widget in app.checkbox
+        if widget.label == "I have a medical certificate for these days"
+    ).check()
+    _date(app, "Leave start", date(2026, 12, 21))
+    _date(app, "Leave end", date(2026, 12, 25))
+    _click(app, "Plan leave")
+    assert not app.exception
+    assert [item.value for item in app.warning if "₹2000" in item.value] == [
+        "Below the normal 75%. Medical condonation may be possible: "
+        "needs certificate, approval and ₹2000."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "until", "message"),
+    [
+        (date(2026, 12, 25), date(2026, 12, 21), None, "Leave end must be on or after"),
+        (date(2026, 12, 10), date(2026, 12, 12), None, "Leave must start after the as-of date"),
+        (date(2027, 1, 28), date(2027, 1, 30), None, "Leave extends past the exam cutoff"),
+        (date(2026, 12, 21), date(2026, 12, 25), date(2026, 12, 21), "Attend-until overlaps"),
+    ],
+)
+def test_invalid_leave_range_shows_an_error(
+    start: date, end: date, until: date | None, message: str
+) -> None:
+    app = _sample()
+    _date(app, "Leave start", start)
+    _date(app, "Leave end", end)
+    if until is not None:
+        _date(app, "I’ll attend every class until (optional)", until)
+    _click(app, "Plan leave")
+
+    assert not app.exception
+    assert any(message in item.value for item in app.error)
+    assert "Projected result" not in [heading.value for heading in app.subheader]
+
+
+def test_leave_cannot_overlap_a_plan_from_a_backup() -> None:
+    app = _sample()
+    state = app.session_state["setup_state"]
+    state.leave_plans = [
+        LeavePlan(
+            id="example-plan",
+            start_date=date(2026, 12, 23),
+            end_date=date(2026, 12, 24),
+            leave_type="personal",
+        )
+    ]
+    _date(app, "Leave start", date(2026, 12, 21))
+    _date(app, "Leave end", date(2026, 12, 23))
+    _click(app, "Plan leave")
+
+    assert not app.exception
+    assert any("overlap a leave plan" in item.value for item in app.error)
+
+
+def test_estimated_dashboard_labels_the_range_and_requests_confirmed_figures() -> None:
+    app = _sample()
+    state = app.session_state["setup_state"]
+    state.snapshot = AttendanceSnapshot(
+        as_of=state.snapshot.as_of,
+        scope="aggregate",
+        buckets=[
+            AttendanceBucket(
+                attended_range=PeriodRange(minimum=20, maximum=24),
+                counted_range=PeriodRange(minimum=28, maximum=30),
+            )
+        ],
+        quality="estimate",
+        source="Synthetic estimate",
+    )
+    app.run()
+
+    assert not app.exception
+    lines = [item.value for item in app.markdown]
+    assert "Attendance estimate · 66.67% (worst case) to 85.71% (best case)" in lines
+    assert any(
+        "In the worst case, you'd be at 66.67%, below 75%. The best-case estimate is 85.71%."
+        in item.value
+        for item in app.warning
+    )
+    assert any("share my attended and total counted periods overall" in line for line in lines)
