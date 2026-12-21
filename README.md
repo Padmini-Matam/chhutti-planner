@@ -4,7 +4,7 @@ Chhutti helps Indian college students plan leave around their timetable and thei
 
 ## Try it
 
-Live app `LIVE_URL_HERE`
+Live app `https://chhutti.streamlit.app/`
 
 1. Select **Try with sample data** to load a made-up Stanley semester.
 2. In **Leave planner**, choose a start date, an end date, and a leave type, then select **Plan leave**.
