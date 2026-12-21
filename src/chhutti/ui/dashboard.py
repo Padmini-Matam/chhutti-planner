@@ -18,7 +18,9 @@ from chhutti.engine.models import (
 )
 from chhutti.engine.rules import unverified_items
 from chhutti.engine.schedule import Occurrence, ScheduledClassList, expand_schedule
+from chhutti.engine.simulate import recovery_date
 from chhutti.ui._session import DATE_FORMAT, save_state
+from chhutti.ui.components import card
 from chhutti.ui.snapshot import class_in_charge_message
 
 _INPUT_LABELS = {
@@ -471,8 +473,7 @@ def render_rule_note(rules: RulePack) -> None:
     """Keep policy uncertainties visible even when a calculation is unavailable."""
     items = unverified_items(rules)
     if items:
-        unit = "rule" if len(items) == 1 else "rules"
-        st.warning(f"⚠ Provisional: {len(items)} {unit} not yet confirmed (see details)")
+        st.warning("Rules need confirmation")
         with st.expander("Rule details"):
             for item in items:
                 st.write(f"- {item}")
@@ -519,46 +520,89 @@ def render_recent_classes(state: BackupState, ledger: LedgerResult) -> None:
                 _save_recent_classes(state, (item,), "absent")
 
 
-def render_dashboard(state: BackupState, result: DashboardResult, ledger: LedgerResult) -> None:
+def render_dashboard(
+    state: BackupState,
+    result: DashboardResult,
+    ledger: LedgerResult,
+    schedule: Iterable[Occurrence],
+) -> None:
     """Render the verdict and action above the dated attendance details."""
     rules = state.rule_pack
     names = bucket_names(state)
     subjects = {subject.id: subject.name for subject in state.timetable.subjects}
-    failing = [bucket for bucket in result.buckets if bucket.threshold_met is False]
-    ordered = sorted(result.buckets, key=lambda bucket: bucket.threshold_met is not False)
-    focus = next((bucket for bucket in ordered if bucket.od_confirmation_needed), ordered[0])
-    if failing:
-        focus = failing[0]
-    st.header("Dashboard")
-    status, rule_note = st.columns([3, 2])
-    with status:
-        if failing and rules.scope == "per_subject":
-            for bucket in failing:
-                st.error(
-                    _too_low(bucket, names[bucket.bucket_id]) + " Passing overall doesn't fix this."
-                )
-        elif not failing and result.overall_status == "compliant":
-            if any(bucket.close_to_line for bucket in result.buckets):
-                st.warning("Meets the threshold, with little room for absences")
-            else:
-                st.success("Meets the attendance threshold")
-        elif not failing:
-            st.info("Attendance needs confirmation")
-        st.write(f"{state.semester.label} · As of {result.evaluated_at:{DATE_FORMAT}}")
-        if rules.scope == "aggregate":
-            render_bucket(focus, rules, "current overall attendance", subjects=subjects)
-        else:
-            if not failing:
-                for bucket in ordered:
-                    st.write(
-                        f"{names[bucket.bucket_id]} · {attendance_text(bucket)} "
-                        f"(minimum {number(bucket.threshold_pct)}%)"
-                    )
-            st.write(_action(focus, names[focus.bucket_id], result.next_class_skip_count))
-            if result.next_class_skip_count not in (None, 0) and not focus.od_confirmation_needed:
-                show_math("overall safe skips", result.traces, subjects=subjects, rules=rules)
-    with rule_note:
-        render_rule_note(rules)
+    by_id = {bucket.bucket_id: bucket for bucket in result.buckets}
+    if rules.scope == "aggregate":
+        ordered = list(result.buckets)
+    else:
+        in_order = [
+            by_id[subject.id] for subject in state.timetable.subjects if subject.id in by_id
+        ]
+        ordered = [bucket for bucket in in_order if bucket.threshold_met is False]
+        ordered.extend(bucket for bucket in in_order if bucket.threshold_met is not False)
+    recovery = recovery_date(
+        ledger,
+        schedule,
+        rules,
+        result.evaluated_at,
+        state.semester.exam_cutoff_date,
+        subjects=state.timetable.subjects,
+    )
+    st.header("Overview")
+    st.caption(f"{state.semester.label} · As of {result.evaluated_at:{DATE_FORMAT}}")
+    if result.overall_status == "unknown" or any(
+        bucket.quality == "unknown" or bucket.threshold_met is None for bucket in ordered
+    ):
+        summary, tone = "Not enough information", "warning"
+    elif any(bucket.quality == "estimate" for bucket in ordered):
+        summary, tone = "Estimate", "warning"
+    elif recovery.status in {"not before cutoff", "impossible"}:
+        summary, tone = "Can't recover", "error"
+    elif any(bucket.in_condonation_band for bucket in ordered):
+        summary, tone = "Condonation band", "warning"
+    elif result.overall_status == "below_minimum":
+        summary, tone = "Below minimum", "error"
+    elif result.overall_status == "conditional":
+        summary, tone = "Conditional", "warning"
+    elif any(bucket.close_to_line for bucket in ordered):
+        summary, tone = "Close to the line", "warning"
+    else:
+        summary, tone = "Safe", ""
+    card("Attendance status", ["Your college confirms exam eligibility."], badge=summary, tone=tone)
+    render_rule_note(rules)
+    for bucket in ordered:
+        name = names[bucket.bucket_id]
+        subject = name if rules.scope == "per_subject" else None
+        card(name, [attendance_text(bucket), f"Normal threshold · {number(bucket.threshold_pct)}%"])
+        if bucket.in_condonation_band:
+            st.warning(_condonation(bucket, rules))
+        if bucket.status_reason and bucket.status != "compliant":
+            st.write(bucket.status_reason.capitalize() + ".")
+        st.write(_action(bucket, subject, bucket.next_class_skip_count))
+        if bucket.od_confirmation_needed and bucket.provisional_next_class_skip_count is not None:
+            st.write(
+                "If OD is confirmed, the provisional allowance is "
+                f"{bucket.provisional_next_class_skip_count} scheduled classes."
+            )
+        show_math(name, bucket.traces, subjects=subjects, bucket=bucket, rules=rules)
+
+    st.subheader("Recovery")
+    if recovery.date is not None:
+        st.write(f"First recovery date · {recovery.date:{DATE_FORMAT}}")
+    elif recovery.status == "already passing":
+        st.write("Already meeting the minimum")
+    elif recovery.status == "not before horizon":
+        st.write("Not within the forecast horizon")
+    elif recovery.status in {"not before cutoff", "impossible"}:
+        st.write("Can't reach the normal minimum by the cutoff under the attend-all assumption.")
+    else:
+        st.write("Not enough information")
+    st.write(recovery.reason)
+    show_math(
+        "recovery",
+        [recovery.trace, *(requirement.trace for requirement in recovery.requirements)],
+        subjects=subjects,
+        rules=rules,
+    )
 
     for warning in result.warnings:
         if not any(warning.startswith(f"{bucket.bucket_id}: ") for bucket in result.buckets):
@@ -566,21 +610,4 @@ def render_dashboard(state: BackupState, result: DashboardResult, ledger: Ledger
     render_recent_classes(state, ledger)
     if state.snapshot.quality != "exact" or any(bucket.A is None for bucket in result.buckets):
         st.write("**Message for your class in-charge**")
-        st.write(class_in_charge_message(rules, result.evaluated_at))
-    if rules.scope == "per_subject":
-        condonation_bucket = next(
-            (bucket for bucket in ordered if bucket.in_condonation_band), None
-        )
-        for bucket in ordered:
-            name = names[bucket.bucket_id]
-            st.subheader(name)
-            render_bucket(
-                bucket,
-                rules,
-                name,
-                subjects=subjects,
-                subject=name,
-                show_failure=False,
-                show_condonation=bucket is condonation_bucket,
-                show_action=bucket is not focus,
-            )
+        st.code(class_in_charge_message(rules, result.evaluated_at), language=None, wrap_lines=True)

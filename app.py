@@ -57,6 +57,6 @@ else:
             upcoming_occurrences=schedule,
             exam_cutoff_date=state.semester.exam_cutoff_date,
         )
-        render_dashboard(state, dashboard, ledger)
+        render_dashboard(state, dashboard, ledger, schedule)
     else:
         render_planner(state, ledger, schedule)
