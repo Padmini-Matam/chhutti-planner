@@ -41,6 +41,7 @@ ruff format .
 
 ## Data and privacy rules
 
+- No external runtime assets (fonts, icons, scripts, images); bundle locally with licences.
 - Never put real student data anywhere in the repository; use synthetic test fixtures.
 - Do not store or log student data. Do not add analytics.
 - Load YAML only with `yaml.SafeLoader` or the project's strict subclass of it; never the full Loader.
