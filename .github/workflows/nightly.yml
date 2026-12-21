@@ -13,8 +13,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
@@ -27,7 +27,10 @@ jobs:
     steps:
       - name: Check the live Streamlit site
         run: |
-          status=$(curl --silent --show-error --fail --location \
+          cookie_jar=$(mktemp)
+          trap 'rm -f "$cookie_jar"' EXIT
+          status=$(curl --silent --show-error --fail -L --max-redirs 10 \
+            -c "$cookie_jar" -b "$cookie_jar" \
             --retry 3 --retry-all-errors --retry-delay 60 --max-time 60 \
             --output /dev/null --write-out '%{http_code}' \
             https://chhutti.streamlit.app/)
