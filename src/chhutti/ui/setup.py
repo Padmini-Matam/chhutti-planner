@@ -323,7 +323,7 @@ def _set_backup_downloaded() -> None:
     st.session_state.backup_downloaded_at = datetime.now(UTC)
 
 
-def _render_backup(state: BackupState | None, today: date) -> None:
+def _render_backup_body(state: BackupState | None, today: date) -> None:
     st.subheader("Backup")
     st.caption("Refreshing the page loses unsaved changes. Download a backup to keep your setup.")
     if state:
@@ -358,6 +358,11 @@ def _render_backup(state: BackupState | None, today: date) -> None:
             save_state(restored, "Backup loaded.", *_ALL_SECTIONS)
 
 
+def _render_backup(state: BackupState | None, today: date) -> None:
+    with st.container(border=True):
+        _render_backup_body(state, today)
+
+
 def local_today() -> date:
     """Return today's date in India for setup and engine evaluation."""
     return datetime.now(ZoneInfo("Asia/Kolkata")).date()
@@ -365,6 +370,8 @@ def local_today() -> date:
 
 def render_setup(rule_dir: Path, today: date) -> None:
     """Render the complete setup and snapshot update flow."""
+    st.header("Setup")
+    st.caption("Set your rules, semester, timetable and attendance. Return here to update them.")
     clear_prepared_backup()
     choices = {
         _STANLEY: load_rule_pack(rule_dir / "stanley-ou-2023.yaml"),
@@ -377,7 +384,10 @@ def render_setup(rule_dir: Path, today: date) -> None:
     load_sample = state is None or st.checkbox(
         "Replace my semester with sample data", key=widget_key("semester", "sample_reset")
     )
-    if st.button("Try with sample data", disabled=not load_sample) and load_sample:
+    if (
+        st.button("Try with sample data", disabled=not load_sample, icon=":material/science:")
+        and load_sample
+    ):
         st.session_state.pop("custom_setup_rule", None)
         st.session_state.pending_navigation = "Overview"
         save_state(
@@ -385,7 +395,10 @@ def render_setup(rule_dir: Path, today: date) -> None:
             "Loaded a made-up Stanley semester.",
             *_ALL_SECTIONS,
         )
-    if st.button("Made-up per-subject college", disabled=not load_sample) and load_sample:
+    if (
+        st.button("Made-up per-subject college", disabled=not load_sample, icon=":material/school:")
+        and load_sample
+    ):
         st.session_state.pop("custom_setup_rule", None)
         st.session_state.pending_navigation = "Overview"
         save_state(
