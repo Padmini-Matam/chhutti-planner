@@ -379,6 +379,7 @@ def render_setup(rule_dir: Path, today: date) -> None:
     )
     if st.button("Try with sample data", disabled=not load_sample) and load_sample:
         st.session_state.pop("custom_setup_rule", None)
+        st.session_state.pending_navigation = "Overview"
         save_state(
             stanley_sample(choices[_STANLEY], today),
             "Loaded a made-up Stanley semester.",
@@ -386,6 +387,7 @@ def render_setup(rule_dir: Path, today: date) -> None:
         )
     if st.button("Made-up per-subject college", disabled=not load_sample) and load_sample:
         st.session_state.pop("custom_setup_rule", None)
+        st.session_state.pending_navigation = "Overview"
         save_state(
             per_subject_sample(choices[_EXAMPLE], today),
             "Loaded the made-up per-subject college.",
