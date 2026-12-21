@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal
 
 import pytest
+from hypothesis import settings
 
 from chhutti.adapters.json_files import BackupState
 from chhutti.engine.models import (
@@ -24,6 +25,8 @@ from chhutti.engine.models import (
     Thresholds,
     Timetable,
 )
+
+settings.register_profile("nightly", max_examples=500, deadline=None)
 
 
 @pytest.fixture(scope="session")

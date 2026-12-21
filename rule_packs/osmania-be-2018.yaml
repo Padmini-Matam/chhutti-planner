@@ -1,0 +1,133 @@
+schema_version: 1
+id: osmania-be-2018
+version: 1
+label: Osmania University B.E. (2018–19), ordinary medical condonation
+status: draft
+sources:
+  - kind: official
+    url: https://www.osmania.ac.in/Syllabus_2019/EngineeringNew/BE-12-Rules_and_regulations-2018-19.pdf#page=4
+    note: >-
+      Faculty of Engineering B.E. Rules and Regulations, cover page,
+      effective academic year "2018-2019" and approved on 26 June 2018.
+  - kind: official
+    url: https://www.osmania.ac.in/Syllabus_2019/EngineeringNew/BE-12-Rules_and_regulations-2018-19.pdf#page=4
+    note: >-
+      Page 4, clause 3.2, thresholds.aggregate_pct = 75, from "not less than 75%".
+      The normal threshold includes 75%.
+  - kind: official
+    url: https://www.osmania.ac.in/Syllabus_2019/EngineeringNew/BE-12-Rules_and_regulations-2018-19.pdf#page=4
+    note: >-
+      Page 5, clause 3.6, scope = aggregate, from "aggregate attendance".
+      The calculation combines all courses across the semester;
+      thresholds.theory_pct and thresholds.lab_pct are inapplicable to this scope.
+  - kind: official
+    url: https://www.osmania.ac.in/Syllabus_2019/EngineeringNew/BE-12-Rules_and_regulations-2018-19.pdf#page=4
+    note: >-
+      Page 4, clause 3.3(a), condonation.enabled = true; condonation.minimum_pct = 65,
+      derived from the 75% normal minimum in clause 3.2 minus the stated "10%"
+      maximum deficiency; condonation.grounds = medical, from "medical grounds".
+      condonation.requires_approval = true, discretionary relief by the "Vice-Chancellor"
+      on a recommendation from the principal or department head for sufficient cause;
+      condonation.requires_certificate = true, from "medical certificate".
+  - kind: official
+    url: https://www.osmania.ac.in/Syllabus_2019/EngineeringNew/BE-12-Rules_and_regulations-2018-19.pdf#page=4
+    note: >-
+      Page 4, clause 3.4, condonation.fee_inr = 1000, from "Rs.1000/-".
+      Payment is by demand draft to the university registrar in Hyderabad.
+  - kind: official
+    url: https://www.osmania.ac.in/Syllabus_2019/EngineeringNew/BE-12-Rules_and_regulations-2018-19.pdf#page=4
+    note: >-
+      Page 4, clause 3.3(b), a distinct pregnancy-related concession permits up to
+      "15%" deficiency with medical certification and Vice-Chancellor approval.
+      The provision concerning the condonation fee specifies "once" during the degree.
+      The separate concession is outside the scope of this draft.
+  - kind: official
+    url: https://www.osmania.ac.in/Syllabus_2019/EngineeringNew/BE-12-Rules_and_regulations-2018-19.pdf#page=4
+    note: >-
+      Page 5, clause 3.5, qualifying activities approved by the authorities that
+      involve travel outside the college's city will "not be counted as absence".
+      The cap is "four weeks" within the instructional period and such leave may
+      not be taken "twice" during the degree. These are policy provisions; the
+      draft disables OD because the exact counting treatment and cap basis are unconfirmed.
+scope: aggregate
+thresholds:
+  aggregate_pct: 75
+  theory_pct: null
+  lab_pct: null
+counting:
+  mode: periods
+  default_theory_periods: 1
+  default_lab_periods: 1
+rounding:
+  eligibility: exact
+  digits: 0
+  display_digits: 2
+  confirmed: false
+condonation:
+  enabled: true
+  minimum_pct: 65
+  grounds: [medical]
+  fee_inr: 1000
+  requires_approval: true
+  requires_certificate: true
+od:
+  enabled: false
+  treatment: exclude_denominator
+  requires_prior_approval: true
+  max_weeks_per_semester: null
+  cap_basis: calendar_days
+  cap_basis_confirmed: false
+cutoff:
+  source: semester.exam_cutoff_date
+  inclusive: true
+assumptions:
+  - >-
+    schema_version, id, version, label and status are repository metadata.
+    The draft covers ordinary medical condonation under clause 3.3(a).
+  - >-
+    thresholds.theory_pct and thresholds.lab_pct are null because clause 3.6
+    specifies aggregate eligibility across the semester.
+  - >-
+    counting.mode = periods. Not stated in the policy; conservative placeholder, confirm with the college.
+    Clause 4.2 lists weekly teaching periods for some courses but gives no attendance counting rule.
+  - >-
+    counting.default_theory_periods = 1 and counting.default_lab_periods = 1.
+    Not stated in the policy; conservative placeholder, confirm with the college.
+    Confirm the number of periods for each scheduled class, including multi-period labs.
+  - >-
+    rounding.eligibility = exact. Not stated in the policy; conservative placeholder, confirm with the college.
+    Until confirmed, eligibility uses the unrounded ratio and rounding.confirmed = false.
+  - >-
+    rounding.digits = 0 and rounding.display_digits = 2.
+    Not stated in the policy; conservative placeholder, confirm with the college.
+    Digits are inactive for exact eligibility; display precision is a repository formatting choice.
+  - >-
+    Clause 3.3(b) provides a pregnancy-specific minimum of 60% (75% minus 15 percentage points),
+    with medical certification, Vice-Chancellor approval and a once-per-degree fee provision.
+    The single condonation threshold in this schema cannot represent that special concession.
+  - >-
+    od.enabled = false. Not stated in the policy; conservative placeholder, confirm with the college.
+    Clause 3.5 permits specified approved activity absences, but the draft counts OD as absence
+    until the college confirms how to apply the provision.
+  - >-
+    od.treatment = exclude_denominator. Not stated in the policy; conservative placeholder, confirm with the college.
+    This is the schema's supported treatment and is inactive while OD is disabled.
+  - >-
+    od.requires_prior_approval = true. Not stated in the policy; conservative placeholder, confirm with the college.
+    Clause 3.5 requires approval from the authorities but does not specify its timing.
+  - >-
+    od.max_weeks_per_semester = null. Not stated in the policy; conservative placeholder, confirm with the college.
+    The semester-cap configuration is inactive because OD is disabled.
+    Clause 3.5 specifies a four-week instruction-period cap and a degree-wide
+    restriction against taking such leave twice, which the semester-only schema cannot enforce.
+  - >-
+    od.cap_basis = calendar_days. Not stated in the policy; conservative placeholder, confirm with the college.
+    Confirm calendar versus teaching days; od.cap_basis_confirmed = false and the setting is inactive.
+  - >-
+    cutoff.source = semester.exam_cutoff_date.
+    Not stated in the policy; conservative placeholder, confirm with the college.
+    Clauses 2.1, 3.6 and 4.9 describe the instruction period and university calendar,
+    but do not identify the attendance closing event. Enter the college-confirmed cutoff for the semester.
+  - >-
+    cutoff.inclusive = true. Not stated in the policy; conservative placeholder, confirm with the college.
+    Treat the entered cutoff as the final attendance-counted day and stop counting after it.

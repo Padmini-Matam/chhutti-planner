@@ -28,6 +28,90 @@ def test_load_presets(
     assert pack.assumptions
 
 
+def test_osmania_be_2018_draft_policy() -> None:
+    pack = load_rule_pack(PACK_DIR / "osmania-be-2018.yaml")
+
+    assert pack.id == "osmania-be-2018"
+    assert pack.schema_version == pack.version == 1
+    assert pack.status == "draft"
+    assert pack.scope == "aggregate"
+    assert pack.thresholds.aggregate_pct == Decimal("75")  # Clause 3.2.
+    assert pack.thresholds.theory_pct is None
+    assert pack.thresholds.lab_pct is None
+
+    assert pack.condonation.enabled
+    assert pack.condonation.minimum_pct == Decimal("75") - Decimal("10")  # Clause 3.3(a).
+    assert pack.condonation.grounds == ("medical",)
+    assert pack.condonation.fee_inr == 1000  # Clause 3.4.
+    assert pack.condonation.requires_approval
+    assert pack.condonation.requires_certificate
+
+    assert pack.counting.mode == "periods"
+    assert pack.counting.default_theory_periods == pack.counting.default_lab_periods == 1
+    assert pack.rounding.eligibility == "exact"
+    assert pack.rounding.digits == 0
+    assert pack.rounding.display_digits == 2
+    assert not pack.rounding.confirmed
+    assert not pack.od.enabled
+    assert pack.od.treatment == "exclude_denominator"
+    assert pack.od.requires_prior_approval
+    assert pack.od.max_weeks_per_semester is None
+    assert pack.od.cap_basis == "calendar_days"
+    assert not pack.od.cap_basis_confirmed
+    assert pack.cutoff.source == "semester.exam_cutoff_date"
+    assert pack.cutoff.inclusive
+
+    placeholder_label = (
+        "Not stated in the policy; conservative placeholder, confirm with the college"
+    )
+    for path in (
+        "counting.mode",
+        "counting.default_theory_periods",
+        "counting.default_lab_periods",
+        "rounding.eligibility",
+        "rounding.digits",
+        "rounding.display_digits",
+        "rounding.confirmed",
+        "od.enabled",
+        "od.treatment",
+        "od.requires_prior_approval",
+        "od.max_weeks_per_semester",
+        "od.cap_basis",
+        "od.cap_basis_confirmed",
+        "cutoff.source",
+        "cutoff.inclusive",
+    ):
+        assert any(path in note and placeholder_label in note for note in pack.assumptions), path
+
+    assert any("3.3(b)" in note and "60%" in note for note in pack.assumptions)
+    assert any("3.5" in note and "degree-wide" in note for note in pack.assumptions)
+
+    official_url = (
+        "https://www.osmania.ac.in/Syllabus_2019/EngineeringNew/"
+        "BE-12-Rules_and_regulations-2018-19.pdf#page=4"
+    )
+    official_notes = [
+        source.note
+        for source in pack.sources
+        if source.kind == "official" and source.url == official_url
+    ]
+    for clause, field in (
+        ("3.2", "thresholds.aggregate_pct"),
+        ("3.6", "scope = aggregate"),
+        ("3.6", "thresholds.theory_pct"),
+        ("3.6", "thresholds.lab_pct"),
+        ("3.3(a)", "condonation.enabled"),
+        ("3.3(a)", "condonation.minimum_pct"),
+        ("3.3(a)", "condonation.grounds"),
+        ("3.3(a)", "condonation.requires_approval"),
+        ("3.3(a)", "condonation.requires_certificate"),
+        ("3.4", "condonation.fee_inr"),
+        ("3.3(b)", "15%"),
+        ("3.5", "four weeks"),
+    ):
+        assert any(clause in note and field in note for note in official_notes), (clause, field)
+
+
 def test_unknown_nested_key_names_the_field() -> None:
     contents = (PACK_DIR / "stanley-ou-2023.yaml").read_bytes()
     contents = contents.replace(b"  aggregate_pct: 75", b"  aggregate_pct: 75\n  extra_pct: 75")
