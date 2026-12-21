@@ -28,6 +28,17 @@ page = st.radio(
     horizontal=True,
     key="navigation",
 )
+planner_keys = {
+    key: value
+    for key, value in st.session_state.items()
+    if key.startswith("planner_") and key != "planner_submission"
+}
+if page != "Plan leave" and planner_keys:
+    st.session_state.saved_planner_widgets = planner_keys
+elif page == "Plan leave":
+    for key, value in st.session_state.get("saved_planner_widgets", {}).items():
+        if key not in st.session_state:
+            st.session_state[key] = value
 today = local_today()
 with st.expander("Check a different date"):
     if st.checkbox("Use a different as-of date"):

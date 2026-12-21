@@ -21,7 +21,9 @@ from chhutti.engine.simulate import simulate_leave
 from chhutti.ui._session import DATE_FORMAT, DATE_INPUT_FORMAT
 from chhutti.ui.components import card
 from chhutti.ui.dashboard import (
+    _action,
     _condonation,
+    _too_low,
     attendance_text,
     bucket_names,
     number,
@@ -235,9 +237,16 @@ def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePl
                 rules=rules,
             )
             if bucket.in_condonation_band:
-                st.warning(_condonation(bucket, rules))
+                subject = name if rules.scope == "per_subject" else None
+                st.warning(f"{_too_low(bucket, subject)} {_condonation(bucket, rules)}")
             if bucket.od_confirmation_needed:
                 st.warning("OD exclusions need confirmation.")
+                st.write(_action(bucket, None, bucket.next_class_skip_count))
+                if bucket.provisional_next_class_skip_count is not None:
+                    st.write(
+                        "If OD is confirmed, the provisional allowance is "
+                        f"{bucket.provisional_next_class_skip_count} scheduled classes."
+                    )
     for warning in dict.fromkeys(result.warnings):
         if warning != OD_NOT_RECOGNISED and not any(
             warning.startswith(f"{bucket.bucket_id}: ") for bucket in result.projected.buckets

@@ -10,11 +10,11 @@ gatherUsageStats = false
 # Skip the startup banner and its public IP lookup in headless mode.
 hideWelcomeMessage = true
 
-# Keep warning text at the body colour in both appearances.
+[theme]
+base = "light"
+primaryColor = "#005C55"
+
+# Keep warning text at the body colour.
 [theme.light]
 textColor = "#2f2d2b"
 yellowTextColor = "#2f2d2b"
-
-[theme.dark]
-textColor = "#edebe8"
-yellowTextColor = "#edebe8"

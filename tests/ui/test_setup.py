@@ -33,7 +33,8 @@ def fixed_setup_date(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _app() -> AppTest:
-    return AppTest.from_file(str(_PROJECT / "app.py"), default_timeout=20).run()
+    app = AppTest.from_file(str(_PROJECT / "app.py"), default_timeout=20).run()
+    return app.radio(key="navigation").set_value("Setup").run()
 
 
 def _button(app: AppTest, label: str) -> Button:
@@ -55,7 +56,7 @@ def _selectbox(app: AppTest, label: str) -> Selectbox:
 def _sample_app() -> AppTest:
     app = _app()
     _button(app, "Try with sample data").click().run()
-    return app
+    return app.radio(key="navigation").set_value("Setup").run()
 
 
 def _restore(app: AppTest, state: BackupState) -> None:
@@ -80,6 +81,7 @@ def test_setup_app_starts_without_errors() -> None:
         "saved, logged or shared."
     ) in [item.value for item in app.markdown]
     assert [header.value for header in app.header] == [
+        "Setup",
         "1. Rules",
         "2. Semester",
         "3. Timetable",
@@ -115,6 +117,7 @@ def test_loading_sample_over_existing_semester_requires_confirmation() -> None:
     _checkbox(app, "Replace my semester with sample data").check().run()
     assert not _button(app, "Try with sample data").proto.disabled
     _button(app, "Try with sample data").click().run()
+    app.radio(key="navigation").set_value("Setup").run()
     assert not app.exception
     assert not app.session_state["setup_state"].records
     assert not _checkbox(app, "Replace my semester with sample data").value

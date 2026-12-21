@@ -17,6 +17,8 @@ def _click(app: AppTest, label: str) -> AppTest:
 
 
 def _date(app: AppTest, label: str, value: date) -> None:
+    if label != "As of" and not any(widget.label == label for widget in app.date_input):
+        app.radio(key="navigation").set_value("Plan leave").run()
     next(widget for widget in app.date_input if widget.label == label).set_value(value)
 
 
@@ -26,27 +28,24 @@ def _sample(label: str = "Try with sample data") -> AppTest:
         widget for widget in app.checkbox if widget.label == "Use a different as-of date"
     ).check().run()
     _date(app, "As of", _TODAY)
+    app.radio(key="navigation").set_value("Setup").run()
     return _click(app, label)
 
 
 def test_dashboard_shows_the_verdict_action_and_readable_calculation() -> None:
     app = _sample()
     assert not app.exception
-    assert "Dashboard" in [heading.value for heading in app.header]
-    assert "Meets the threshold, with little room for absences" in [
-        item.value for item in app.warning
-    ]
+    assert "Overview" in [heading.value for heading in app.header]
     lines = [item.value for item in app.markdown]
-    assert "Attendance · 76.67%" in lines
-    assert "Normal threshold · 75%" in lines
+    assert any("Close to the line" in line for line in lines)
+    assert any("Attendance · 76.67%" in line for line in lines)
+    assert any("Normal threshold · 75%" in line for line in lines)
     assert "You can't miss any class right now." in lines
-    assert any("As of 11/12/2026" in line for line in lines)
-    assert any("rules not yet confirmed (see details)" in item.value for item in app.warning)
+    assert any("As of 11/12/2026" in item.value for item in app.caption)
+    assert any("Rules need confirmation" in item.value for item in app.warning)
     assert next(expander for expander in app.expander if expander.label == "Rule details").markdown
     math = next(
-        item
-        for item in app.expander
-        if item.label == "Show the math for current overall attendance"
+        item for item in app.expander if item.label == "Show the math for Overall attendance"
     )
     assert math.markdown[0].value == "23 periods attended ÷ 30 periods counted × 100 = 76.67%"
     assert "must reach 75%" in math.markdown[1].value
@@ -67,11 +66,10 @@ def test_dashboard_shows_the_verdict_action_and_readable_calculation() -> None:
 def test_failing_lab_is_named_in_a_red_alert_and_listed_first() -> None:
     app = _sample("Made-up per-subject college")
     assert not app.exception
-    assert app.error[0].value == (
-        "Programming Lab is at 60%, below 75%. Passing overall doesn't fix this."
-    )
-    assert app.subheader[0].value == "Programming Lab"
-    assert "Attendance · 60%" in [item.value for item in app.error]
+    assert app.error[0].value == "Programming Lab is at 60%, below 75%."
+    cards = [item.value for item in app.markdown if '<section class="ch-card"' in item.value]
+    assert "Programming Lab" in cards[1]
+    assert "Attendance · 60%" in cards[1]
     assert "Short by about 2 classes; attend your next 6 Programming Lab classes to recover." in [
         item.value for item in app.markdown
     ]
@@ -91,8 +89,8 @@ def test_stanley_plan_shows_immediate_impact_cutoff_projection_and_recovery() ->
     assert "21/12/2026 · Engineering Maths · 1 period" in lines
     assert "22/12/2026 · Programming · 1 period" in lines
     assert "24/12/2026 · Programming Lab · 3 periods" in lines
-    assert "Attendance · 70%" in lines
-    assert "Attendance · 81.54%" in lines
+    assert any("Attendance · 70%" in line for line in lines)
+    assert any("Attendance · 81.54%" in line for line in lines)
     assert "First recovery date · 07/01/2027" in lines
     fee_lines = [
         line for line in [*lines, *(item.value for item in app.warning)] if "₹2000" in line
@@ -113,10 +111,12 @@ def test_stanley_plan_shows_immediate_impact_cutoff_projection_and_recovery() ->
     assert "You can take this leave, if you attend every class after it" in [
         item.value for item in app.success
     ]
-    headings = [item.value for item in app.subheader]
-    assert headings.index(
-        "Projected at exam cutoff (29/01), if you attend every remaining class"
-    ) < headings.index("Temporary dip right after leave")
+    journey = [line for line in lines if '<section class="ch-card"' in line]
+    assert (
+        next(i for i, line in enumerate(journey) if "Today ·" in line)
+        < next(i for i, line in enumerate(journey) if "Right after leave ·" in line)
+        < next(i for i, line in enumerate(journey) if "Exam cutoff ·" in line)
+    )
     assert app.session_state["setup_state"] == initial
 
 
@@ -135,6 +135,7 @@ def test_attend_until_absences_are_shown_separately() -> None:
 
 def test_approved_od_forecast_excludes_periods_and_surfaces_the_unconfirmed_cap() -> None:
     app = _sample()
+    app.radio(key="navigation").set_value("Plan leave").run()
     next(widget for widget in app.selectbox if widget.label == "Leave type").select("OD").run()
     next(widget for widget in app.checkbox if widget.label == "Approved").check()
     _date(app, "Leave start", date(2026, 12, 21))
@@ -142,7 +143,7 @@ def test_approved_od_forecast_excludes_periods_and_surfaces_the_unconfirmed_cap(
     _click(app, "Plan leave")
 
     assert not app.exception
-    assert "Attendance · 80%" in [item.value for item in app.markdown]
+    assert any("Attendance · 80%" in item.value for item in app.markdown)
     assert "Safe skips · 0 until your OD is confirmed." in [item.value for item in app.markdown]
     assert "If OD is confirmed, the provisional allowance is 2 scheduled classes." in [
         item.value for item in app.markdown
@@ -152,6 +153,7 @@ def test_approved_od_forecast_excludes_periods_and_surfaces_the_unconfirmed_cap(
 
 def test_unsupported_od_shows_the_rule_warning_in_the_planner() -> None:
     app = _sample("Made-up per-subject college")
+    app.radio(key="navigation").set_value("Plan leave").run()
     next(widget for widget in app.selectbox if widget.label == "Leave type").select("OD").run()
     assert "OD is not recognised by this rule pack." in [item.value for item in app.warning]
     _date(app, "Leave start", date(2026, 12, 21))
@@ -168,9 +170,10 @@ def test_missing_classes_use_worst_case_at_cutoff_until_attendance_is_recorded()
     _date(app, "As of", date(2026, 12, 15))
     app.run()
     assert "Since your last update (10/12)" in [item.value for item in app.subheader]
-    assert "Attendance estimate · 71.88% (worst case) to 78.13% (best case)" in [
-        item.value for item in app.markdown
-    ]
+    assert any(
+        "Attendance estimate · 71.88% (worst case) to 78.13% (best case)" in item.value
+        for item in app.markdown
+    )
     assert state.records == []
 
     _date(app, "Leave start", date(2026, 12, 16))
@@ -179,10 +182,12 @@ def test_missing_classes_use_worst_case_at_cutoff_until_attendance_is_recorded()
     assert "This leave would leave you below 75% at the exam cutoff in the worst case." in [
         item.value for item in app.error
     ]
+    app.radio(key="navigation").set_value("Overview").run()
     _click(app, "I attended all of these")
     assert not app.exception
-    assert "Attendance · 78.13%" in [item.value for item in app.markdown]
+    assert any("Attendance · 78.13%" in item.value for item in app.markdown)
     assert "Since your last update (10/12)" not in [item.value for item in app.subheader]
+    app.radio(key="navigation").set_value("Plan leave").run()
     assert "You can take this leave, if you attend every class after it" in [
         item.value for item in app.success
     ]
@@ -220,7 +225,7 @@ def test_dashboard_recovery_advice_uses_the_worst_case_for_a_range() -> None:
 
 def test_planner_shows_the_provisional_rule_note_immediately_after_the_verdict() -> None:
     app = _sample()
-    note = "Provisional: 6 rules not yet confirmed (see details)"
+    note = "Rules need confirmation"
     assert [item.value for item in app.warning].count(note) == 1
 
     _date(app, "Leave start", date(2026, 12, 21))
@@ -228,7 +233,7 @@ def test_planner_shows_the_provisional_rule_note_immediately_after_the_verdict()
     _click(app, "Plan leave")
 
     assert not app.exception
-    assert [item.value for item in app.warning].count(note) == 2
+    assert [item.value for item in app.warning].count(note) == 1
     elements = [item.value for item in app.main if item.type in {"subheader", "success", "warning"}]
     verdict = elements.index("Projected result")
     assert elements[verdict : verdict + 3] == [
@@ -244,11 +249,12 @@ def test_marking_one_class_missed_leaves_the_other_class_unresolved() -> None:
     app.run()
     _click(app, "I missed this")
     assert not app.exception
-    assert "Attendance estimate · 71.88% (worst case) to 75% (best case)" in [
-        item.value for item in app.markdown
-    ]
+    assert any(
+        "Attendance estimate · 71.88% (worst case) to 75% (best case)" in item.value
+        for item in app.markdown
+    )
     _click(app, "I attended all of these")
-    assert "Attendance · 75%" in [item.value for item in app.markdown]
+    assert any("Attendance · 75%" in item.value for item in app.markdown)
     assert [
         (record.date.day, record.status) for record in app.session_state["setup_state"].records
     ] == [(14, "absent"), (15, "present")]
@@ -256,6 +262,7 @@ def test_marking_one_class_missed_leaves_the_other_class_unresolved() -> None:
 
 def test_medical_certificate_checkbox_does_not_imply_condonation_approval() -> None:
     app = _sample()
+    app.radio(key="navigation").set_value("Plan leave").run()
     next(widget for widget in app.selectbox if widget.label == "Leave type").select("Medical").run()
     next(
         widget
@@ -334,10 +341,14 @@ def test_estimated_dashboard_labels_the_range_and_requests_confirmed_figures() -
 
     assert not app.exception
     lines = [item.value for item in app.markdown]
-    assert "Attendance estimate · 66.67% (worst case) to 85.71% (best case)" in lines
+    assert any(
+        "Attendance estimate · 66.67% (worst case) to 85.71% (best case)" in line for line in lines
+    )
     assert any(
         "In the worst case, you'd be at 66.67%, below 75%. The best-case estimate is 85.71%."
         in item.value
         for item in app.warning
     )
-    assert any("share my attended and total counted periods overall" in line for line in lines)
+    assert any(
+        "share my attended and total counted periods overall" in item.value for item in app.code
+    )

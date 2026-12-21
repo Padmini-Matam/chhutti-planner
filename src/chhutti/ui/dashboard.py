@@ -406,9 +406,12 @@ def _action(bucket: BucketResult, subject: str | None, skip_count: int | None) -
     if bucket.threshold_met is False:
         return _recovery_action(bucket, subject)
     if skip_count == 0:
+        if bucket.quality == "estimate":
+            return "In the worst-case estimate, you can't miss any class right now."
         return "You can't miss any class right now."
     if skip_count is not None:
-        return f"You can miss your next {skip_count} scheduled {_class_word(skip_count)}."
+        prefix = "In the worst-case estimate, you" if bucket.quality == "estimate" else "You"
+        return f"{prefix} can miss your next {skip_count} scheduled {_class_word(skip_count)}."
     return "Confirm your attendance totals before planning any absences."
 
 
@@ -573,8 +576,12 @@ def render_dashboard(
         name = names[bucket.bucket_id]
         subject = name if rules.scope == "per_subject" else None
         card(name, [attendance_text(bucket), f"Normal threshold · {number(bucket.threshold_pct)}%"])
-        if bucket.in_condonation_band:
-            st.warning(_condonation(bucket, rules))
+        if bucket.threshold_met is False:
+            failure = _too_low(bucket, subject)
+            if bucket.in_condonation_band:
+                st.warning(f"{failure} {_condonation(bucket, rules)}")
+            else:
+                st.error(failure)
         if bucket.status_reason and bucket.status != "compliant":
             st.write(bucket.status_reason.capitalize() + ".")
         st.write(_action(bucket, subject, bucket.next_class_skip_count))
