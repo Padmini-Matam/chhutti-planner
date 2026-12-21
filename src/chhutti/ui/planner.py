@@ -19,7 +19,15 @@ from chhutti.engine.models import (
 from chhutti.engine.schedule import Occurrence, last_counted_day
 from chhutti.engine.simulate import simulate_leave
 from chhutti.ui._session import DATE_FORMAT, DATE_INPUT_FORMAT
-from chhutti.ui.dashboard import bucket_names, number, render_bucket, render_rule_note, show_math
+from chhutti.ui.components import card
+from chhutti.ui.dashboard import (
+    _condonation,
+    attendance_text,
+    bucket_names,
+    number,
+    render_rule_note,
+    show_math,
+)
 
 _LEAVE_TYPES: dict[str, Literal["personal", "medical", "od"]] = {
     "Personal": "personal",
@@ -152,10 +160,17 @@ def _recovery(recovery: RecoveryResult, subjects: dict[str, str], rules: RulePac
 
 def _cutoff_verdict(state: BackupState, result: SimulationResult) -> None:
     buckets = result.projected.buckets
+    horizon = (
+        "exam cutoff"
+        if result.projected.evaluated_at == state.semester.exam_cutoff_date
+        else "forecast horizon"
+    )
     failed = next(
         (bucket for bucket in buckets if bucket.threshold_met_with_provisional_od is False), None
     )
-    if failed is not None:
+    if not buckets or any(bucket.threshold_met is None for bucket in buckets):
+        st.info(f"Confirm your attendance totals to check this leave at the {horizon}.")
+    elif failed is not None:
         threshold = f"{number(failed.threshold_pct)}%"
         subject = (
             f" in {bucket_names(state)[failed.bucket_id]}"
@@ -164,15 +179,12 @@ def _cutoff_verdict(state: BackupState, result: SimulationResult) -> None:
         )
         estimate = " in the worst case" if failed.quality == "estimate" else ""
         st.error(
-            f"❌ This leave would leave you below {threshold}{subject} "
-            f"at the exam cutoff{estimate}."
+            f"❌ This leave would leave you below {threshold}{subject} at the {horizon}{estimate}."
         )
-    elif not buckets or any(bucket.threshold_met is None for bucket in buckets):
-        st.info("Confirm your attendance totals to check this leave against the exam cutoff.")
     elif not all(bucket.threshold_met_without_provisional_od for bucket in buckets):
-        st.warning(
-            "⚠ This leave meets the threshold at the exam cutoff only if your OD is confirmed."
-        )
+        st.warning(f"This leave meets the threshold at the {horizon} only if your OD is confirmed.")
+    elif any(bucket.quality == "estimate" for bucket in buckets):
+        st.warning("The forecast is an estimate based on the stated worst-case assumptions.")
     else:
         st.success("✅ You can take this leave, if you attend every class after it")
     st.write(
@@ -185,7 +197,6 @@ def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePl
     rules = state.rule_pack
     names = bucket_names(state)
     subjects = {subject.id: subject.name for subject in state.timetable.subjects}
-    end = result.post_leave or result.projected
     st.subheader("Projected result")
     status, rule_note = st.columns([3, 2])
     with status:
@@ -193,34 +204,40 @@ def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePl
     with rule_note:
         render_rule_note(rules)
 
-    for title, dashboard, is_cutoff in (
-        (
-            f"Projected at exam cutoff ({result.projected.evaluated_at:%d/%m}), "
-            "if you attend every remaining class",
-            result.projected,
-            True,
-        ),
-        ("Temporary dip right after leave", end, False),
+    st.subheader("Your attendance journey")
+    horizon = (
+        "Exam cutoff"
+        if result.projected.evaluated_at == state.semester.exam_cutoff_date
+        else "Forecast horizon"
+    )
+    for title, dashboard in (
+        ("Today", result.baseline),
+        ("Right after leave", result.post_leave),
+        (horizon, result.projected),
     ):
-        st.subheader(title)
-        ordered = sorted(dashboard.buckets, key=lambda bucket: bucket.threshold_met is not False)
-        condonation_bucket = next(
-            (bucket for bucket in ordered if bucket.in_condonation_band), None
-        )
-        for bucket in ordered:
+        if dashboard is None:
+            card(title, [f"{plan.end_date:{DATE_FORMAT}} · Unknown / unavailable"])
+            continue
+        for bucket in dashboard.buckets:
             name = names[bucket.bucket_id]
-            subject = name if rules.scope == "per_subject" else None
-            stage = "at the exam cutoff" if is_cutoff else "right after leave"
-            render_bucket(
-                bucket,
-                rules,
-                f"{name.lower() if subject is None else name} {stage}",
-                subjects=subjects,
-                subject=subject,
-                show_condonation=bucket is condonation_bucket,
-                cutoff=is_cutoff,
-                heading=subject,
+            card(
+                f"{title} · {name}",
+                [
+                    f"{dashboard.evaluated_at:{DATE_FORMAT}} · {attendance_text(bucket)}",
+                    f"Normal threshold · {number(bucket.threshold_pct)}%",
+                ],
             )
+            show_math(
+                f"{name} · {title}",
+                bucket.traces,
+                subjects=subjects,
+                bucket=bucket,
+                rules=rules,
+            )
+            if bucket.in_condonation_band:
+                st.warning(_condonation(bucket, rules))
+            if bucket.od_confirmation_needed:
+                st.warning("OD exclusions need confirmation.")
     for warning in dict.fromkeys(result.warnings):
         if warning != OD_NOT_RECOGNISED and not any(
             warning.startswith(f"{bucket.bucket_id}: ") for bucket in result.projected.buckets
@@ -237,6 +254,9 @@ def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePl
         )
     if result.recovery is not None:
         _recovery(result.recovery, subjects, rules)
+    else:
+        st.subheader("Recovery")
+        st.write("Recovery unavailable")
 
 
 def render_planner(
