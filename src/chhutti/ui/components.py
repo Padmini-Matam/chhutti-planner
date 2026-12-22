@@ -1,8 +1,103 @@
 """Escaped, noninteractive cards shared by the Streamlit screens."""
 
+from datetime import date
+from decimal import Decimal
 from html import escape
 
 import streamlit as st
+
+from chhutti.engine.models import BucketResult
+
+_CALENDAR = """<svg viewBox="0 0 24 24" aria-hidden="true" fill="none"
+ stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+ <rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/>
+ <path d="m9 15 2 2 4-4"/></svg>"""
+
+
+def header(label: str | None, cutoff: date | None) -> None:
+    """Render the brand and, when available, the student's rule and cutoff inputs."""
+    chip = ""
+    if label and cutoff:
+        chip = f'<span class="ch-header-chip">{escape(label)} · Cutoff {cutoff:%d %b %Y}</span>'
+    st.markdown(
+        f'<div class="ch-header"><div class="ch-brand"><span class="ch-logo">{_CALENDAR}'
+        f"</span><strong>Chhutti</strong></div>{chip}</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def privacy_footer() -> None:
+    """Show the accurate session privacy notice as a small footer."""
+    st.markdown(
+        '<footer class="ch-privacy"><svg viewBox="0 0 24 24" aria-hidden="true" '
+        'fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="10" '
+        'width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>'
+        "Your data is processed temporarily in server memory during this session and is never "
+        "saved, logged or shared.</footer>",
+        unsafe_allow_html=True,
+    )
+
+
+def _pct(value: Decimal) -> str:
+    return f"{value:f}".rstrip("0").rstrip(".") if "." in f"{value:f}" else f"{value:f}"
+
+
+def gauge(bucket: BucketResult) -> str:
+    """Return a labelled SVG using traced percentages without deriving new values."""
+    if bucket.quality != "exact" or bucket.display_pct is None:
+        return ""
+    value, threshold = _pct(bucket.display_pct), _pct(bucket.threshold_pct)
+    return (
+        f'<div class="ch-gauge"><svg viewBox="0 0 100 100" role="img" '
+        f'aria-label="Attendance {value} percent; minimum {threshold} percent">'
+        '<circle cx="50" cy="50" r="40" pathLength="100" class="ch-gauge-track"/>'
+        f'<circle cx="50" cy="50" r="40" pathLength="100" class="ch-gauge-value" '
+        f'stroke-dasharray="{value} 100" transform="rotate(-90 50 50)"/>'
+        f'<circle cx="50" cy="50" r="40" pathLength="100" class="ch-gauge-tick" '
+        f'stroke-dasharray="0 {threshold} 1 100" transform="rotate(-90 50 50)"/>'
+        f'</svg><div class="ch-gauge-label"><strong>{value}%</strong>'
+        f"<small>min {threshold}%</small></div></div>"
+    )
+
+
+def status_card(
+    badge: str, headline: str, detail: str, tone: str, bucket: BucketResult | None
+) -> None:
+    """Display an accessible status, with a gauge only for exact attendance."""
+    ring = gauge(bucket) if bucket is not None else ""
+    st.markdown(
+        f'<section class="ch-card ch-status {escape(tone, quote=True)}"><div>'
+        f'<span class="ch-badge {escape(tone, quote=True)}">{escape(badge)}</span>'
+        f"<h2>{escape(headline)}</h2><p>{escape(detail)}</p></div>{ring}</section>",
+        unsafe_allow_html=True,
+    )
+
+
+def metric_tile(label: str, value: str, detail: str = "", *, tone: str = "") -> None:
+    """Render an escaped, noninteractive metric tile."""
+    st.markdown(
+        f'<section class="ch-card ch-tile {escape(tone, quote=True)}"><span>{escape(label)}</span>'
+        f"<strong>{escape(value)}</strong><small>{escape(detail)}</small></section>",
+        unsafe_allow_html=True,
+    )
+
+
+def subject_card(name: str, bucket: BucketResult, attendance: str) -> None:
+    """Show an exact subject's traced value and threshold, or an unplotted range."""
+    bar = ""
+    if bucket.quality == "exact" and bucket.display_pct is not None:
+        value, threshold = _pct(bucket.display_pct), _pct(bucket.threshold_pct)
+        bar = (
+            f'<div class="ch-progress" role="img" aria-label="{value}% attendance; '
+            f'minimum {threshold}%"><span style="width:{value}%"></span>'
+            f'<i style="left:{threshold}%"></i></div>'
+        )
+    st.markdown(
+        f'<section class="ch-card ch-subject"><strong>{escape(name)}</strong>'
+        f"<p>{escape(attendance)}</p>{bar}"
+        f"<small>Normal threshold · {_pct(bucket.threshold_pct)}%</small></section>",
+        unsafe_allow_html=True,
+    )
 
 
 def card(title: str, lines: list[str], *, badge: str = "", tone: str = "") -> None:

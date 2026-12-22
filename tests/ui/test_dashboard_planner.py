@@ -44,9 +44,9 @@ def test_dashboard_shows_the_verdict_action_and_readable_calculation() -> None:
     assert not app.exception
     assert "Overview" in [heading.value for heading in app.header]
     lines = [item.value for item in app.markdown]
-    assert any("Close to the line" in line for line in lines)
-    assert any("Attendance · 76.67%" in line for line in lines)
-    assert any("Normal threshold · 75%" in line for line in lines)
+    assert any("Above the minimum" in line for line in lines)
+    assert any("You can&#x27;t miss the next class" in line for line in lines)
+    assert any("76.67%" in line and "75%" in line for line in lines)
     assert "You can't miss any class right now." in lines
     assert any("As of 11/12/2026" in item.value for item in app.caption)
     assert any("Rules need confirmation" in item.value for item in app.warning)
@@ -74,9 +74,9 @@ def test_failing_lab_is_named_in_a_red_alert_and_listed_first() -> None:
     app = _sample("Made-up per-subject college")
     assert not app.exception
     assert app.error[0].value == "Programming Lab is at 60%, below 75%."
-    cards = [item.value for item in app.markdown if '<section class="ch-card"' in item.value]
-    assert "Programming Lab" in cards[1]
-    assert "Attendance · 60%" in cards[1]
+    cards = [item.value for item in app.markdown if 'class="ch-card ch-subject"' in item.value]
+    assert "Programming Lab" in cards[0]
+    assert "Attendance · 60%" in cards[0]
     assert "Short by about 2 classes; attend your next 6 Programming Lab classes to recover." in [
         item.value for item in app.markdown
     ]
@@ -118,7 +118,7 @@ def test_stanley_plan_shows_immediate_impact_cutoff_projection_and_recovery() ->
     assert "You can take this leave, if you attend every class after it" in [
         item.value for item in app.success
     ]
-    journey = [line for line in lines if '<section class="ch-card"' in line]
+    journey = [line for line in lines if '<section class="ch-card ch-tile' in line]
     assert (
         next(i for i, line in enumerate(journey) if "Today ·" in line)
         < next(i for i, line in enumerate(journey) if "Right after leave ·" in line)
@@ -192,7 +192,7 @@ def test_missing_classes_use_worst_case_at_cutoff_until_attendance_is_recorded()
     app.radio(key="navigation").set_value("Overview").run()
     _click(app, "I attended all of these")
     assert not app.exception
-    assert any("Attendance · 78.13%" in item.value for item in app.markdown)
+    assert any("Attendance</span><strong>78.13%" in item.value for item in app.markdown)
     assert "Since your last update (10/12)" not in [item.value for item in app.subheader]
     app.radio(key="navigation").set_value("Plan leave").run()
     assert "You can take this leave, if you attend every class after it" in [
@@ -261,7 +261,7 @@ def test_marking_one_class_missed_leaves_the_other_class_unresolved() -> None:
         for item in app.markdown
     )
     _click(app, "I attended all of these")
-    assert any("Attendance · 75%" in item.value for item in app.markdown)
+    assert any("Attendance</span><strong>75%" in item.value for item in app.markdown)
     assert [
         (record.date.day, record.status) for record in app.session_state["setup_state"].records
     ] == [(14, "absent"), (15, "present")]

@@ -2,6 +2,7 @@
 
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from decimal import Decimal
+from html import escape
 from pathlib import Path
 
 import pytest
@@ -76,10 +77,14 @@ def test_setup_app_starts_without_errors() -> None:
 
     assert not app.exception
     assert not app.error
-    assert (
-        "Your data is processed temporarily in server memory during this session and is never "
-        "saved, logged or shared."
-    ) in [item.value for item in app.markdown]
+    assert any(
+        (
+            "Your data is processed temporarily in server memory during this session and is never "
+            "saved, logged or shared."
+        )
+        in item.value
+        for item in app.markdown
+    )
     assert [header.value for header in app.header] == [
         "Setup",
         "1. Rules",
@@ -168,8 +173,9 @@ def test_selecting_preset_shows_every_unverified_item(label: str, preset: str) -
     expected = unverified_items(load_rule_pack(_PROJECT / "rule_packs" / f"{preset}.yaml"))
 
     assert not app.exception
-    assert "Not yet confirmed" in [heading.value for heading in app.subheader]
-    assert {f"• {item}" for item in expected} <= {item.value for item in app.text}
+    assert any("Not yet confirmed" in item.value for item in app.markdown)
+    details = next(item for item in app.expander if item.label == "Rule details")
+    assert all(any(escape(item) in line.value for line in details.markdown) for item in expected)
 
 
 def test_timetable_for_new_semester_requires_reset_confirmation() -> None:

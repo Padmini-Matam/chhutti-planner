@@ -6,7 +6,7 @@ import streamlit as st
 
 from chhutti.engine.calculate import calculate_dashboard
 from chhutti.ui._session import DATE_FORMAT, DATE_INPUT_FORMAT
-from chhutti.ui.components import card
+from chhutti.ui.components import card, header, privacy_footer
 from chhutti.ui.dashboard import attendance_inputs, render_dashboard, render_rule_note
 from chhutti.ui.planner import render_planner
 from chhutti.ui.setup import load_sample, local_today, render_setup
@@ -21,24 +21,23 @@ def _select_page() -> None:
 
 st.set_page_config(page_title="Chhutti")
 apply_theme()
-st.title("Chhutti")
-st.write(
-    "Your data is processed temporarily in server memory during this session and is never "
-    "saved, logged or shared."
-)
+state = st.session_state.get("setup_state")
+header(state.rule_pack.label if state else None, state.semester.exam_cutoff_date if state else None)
 if "route" not in st.session_state:
     st.session_state.route = "Welcome"
 if pending := st.session_state.pop("pending_navigation", None):
     st.session_state.navigation = pending
     st.session_state.route = pending
-st.radio(
-    "Navigation",
-    ("Overview", "Plan leave", "Setup"),
-    index=None,
-    horizontal=True,
-    key="navigation",
-    on_change=_select_page,
-)
+with st.container(key="ch-nav"):
+    st.radio(
+        "Navigation",
+        ("Overview", "Plan leave", "Setup"),
+        index=None,
+        horizontal=True,
+        key="navigation",
+        on_change=_select_page,
+        label_visibility="collapsed",
+    )
 page = st.session_state.route
 planner_keys = {
     key: value
@@ -61,7 +60,7 @@ if ready:
             today = st.date_input("As of", today, format=DATE_INPUT_FORMAT) or today
 
 if page == "Welcome":
-    render_welcome()
+    render_welcome(rule_dir, today)
 elif page == "Setup":
     render_setup(rule_dir, today)
 elif not ready:
@@ -69,11 +68,15 @@ elif not ready:
         "Let's get started",
         ["Set up your semester and timetable, or explore with a made-up sample."],
     )
-    if st.button("Set up my semester", type="primary", icon=":material/edit_calendar:"):
-        st.session_state.pending_navigation = "Setup"
-        st.rerun()
-    if st.button("Try a sample", icon=":material/science:"):
-        load_sample(rule_dir, today)
+    with st.container(key="welcome-actions"):
+        first, second = st.columns(2)
+        with first:
+            if st.button("Set up my semester", type="primary", width="stretch"):
+                st.session_state.pending_navigation = "Setup"
+                st.rerun()
+        with second:
+            if st.button("Try a sample", width="stretch"):
+                load_sample(rule_dir, today)
 elif today < state.snapshot.as_of:
     st.info(
         "Not enough information. The snapshot covers a later date. "
@@ -93,3 +96,5 @@ else:
         render_dashboard(state, dashboard, ledger, schedule)
     else:
         render_planner(state, ledger, schedule)
+
+privacy_footer()

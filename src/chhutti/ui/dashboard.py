@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
 import streamlit as st
@@ -20,7 +20,7 @@ from chhutti.engine.rules import unverified_items
 from chhutti.engine.schedule import Occurrence, ScheduledClassList, expand_schedule
 from chhutti.engine.simulate import recovery_date
 from chhutti.ui._session import DATE_FORMAT, save_state
-from chhutti.ui.components import card
+from chhutti.ui.components import metric_tile, status_card, subject_card
 from chhutti.ui.snapshot import class_in_charge_message
 
 _INPUT_LABELS = {
@@ -128,6 +128,9 @@ def _input_rows(
     subjects: Mapping[str, str],
     unit: str,
     prefix: str = "",
+    *,
+    metric: str = "",
+    display_digits: int = 2,
 ) -> Iterator[tuple[str, str]]:
     for key, value in inputs.items():
         if value is None or isinstance(value, ScheduledClassList) or key in {"rounding", "digits"}:
@@ -144,20 +147,32 @@ def _input_rows(
                     stage = "At start" if key == "initial_totals" else "At end"
                     group += f"{stage} · "
                     fields = dict(zip(("A", "T"), totals, strict=True))
-                yield from _input_rows(fields, subjects, unit, group)
+                yield from _input_rows(
+                    fields, subjects, unit, group, metric=metric, display_digits=display_digits
+                )
             continue
 
         suffix = ""
         if key in {"w", "class_weights"}:
-            label = (
-                f"{unit.capitalize()} per class"
-                if key == "w"
-                else f"{unit.capitalize()} per upcoming class, in order"
-            )
+            if key == "w" and metric in {"margin_theory_classes", "margin_lab_classes"}:
+                kind = "theory" if metric == "margin_theory_classes" else "lab"
+                label = f"{unit.capitalize()} per {kind} class"
+            else:
+                label = (
+                    f"{unit.capitalize()} per class"
+                    if key == "w"
+                    else f"{unit.capitalize()} per upcoming class, in order"
+                )
             if not value:
                 continue
         else:
             label = _INPUT_LABELS[key]
+            if (
+                key == "threshold_pct"
+                and metric.startswith("buffer_")
+                and metric != "buffer_threshold_pct"
+            ):
+                label = "Required percentage with safety buffer"
             if key in {
                 "A",
                 "T",
@@ -173,7 +188,8 @@ def _input_rows(
                 "missed_occurrence_weight",
                 "required_periods",
             }:
-                suffix = f" {unit}"
+                singular = "class" if unit == "classes" else "period"
+                suffix = f" {singular if value == 1 else unit}"
             elif key in {
                 "threshold_pct",
                 "configured_minimum_pct",
@@ -195,12 +211,29 @@ def _input_rows(
                 value = subjects[value]
             elif key == "counting_mode":
                 value = "By class" if value == "sessions" else "By period"
+            elif key == "status":
+                value = {
+                    "found": "Recovery date found",
+                    "already passing": "Already meeting the minimum",
+                    "not before cutoff": "Not before the exam cutoff",
+                    "not before horizon": "Not within the forecast horizon",
+                    "unknown": "Not enough information",
+                    "impossible": "Recovery is impossible",
+                }.get(value, value)
+        if suffix == "%" and isinstance(value, Decimal):
+            value = value.quantize(Decimal(1).scaleb(-display_digits), rounding=ROUND_HALF_UP)
         yield prefix + label, _input_text(value) + suffix
 
 
 def _percentage_line(trace: CalculationTrace, unit: str) -> str:
     attended, counted = trace.inputs["A"], trace.inputs["T"]
-    return f"{attended} {unit} attended ÷ {counted} {unit} counted × 100 = {number(trace.value)}%"
+    singular = "class" if unit == "classes" else "period"
+    attended_unit = singular if attended == 1 else unit
+    counted_unit = singular if counted == 1 else unit
+    return (
+        f"{attended} {attended_unit} attended ÷ {counted} {counted_unit} counted "
+        f"× 100 = {number(trace.value)}%"
+    )
 
 
 def _rule_text(bucket: BucketResult, rules: RulePack) -> str:
@@ -273,10 +306,30 @@ def show_math(
         )
         for item in items:
             prefix = case_labels.get(item.metric, "")
-            rows.update(dict.fromkeys(_input_rows(item.inputs, subjects, unit, prefix)))
+            rows.update(
+                dict.fromkeys(
+                    _input_rows(
+                        item.inputs,
+                        subjects,
+                        unit,
+                        prefix,
+                        metric=item.metric,
+                        display_digits=rounding.display_digits,
+                    )
+                )
+            )
             if bucket is None and item.metric in _INPUT_LABELS and item.value is not None:
                 rows.update(
-                    dict.fromkeys(_input_rows({item.metric: item.value}, subjects, unit, prefix))
+                    dict.fromkeys(
+                        _input_rows(
+                            {item.metric: item.value},
+                            subjects,
+                            unit,
+                            prefix,
+                            metric=item.metric,
+                            display_digits=rounding.display_digits,
+                        )
+                    )
                 )
         st.table(
             [{"Input": label, "Value": value} for label, value in rows],
@@ -570,12 +623,85 @@ def render_dashboard(
         summary, tone = "Close to the line", "warning"
     else:
         summary, tone = "Safe", ""
-    card("Attendance status", ["Your college confirms exam eligibility."], badge=summary, tone=tone)
+    focus = ordered[0] if rules.scope == "aggregate" and ordered else None
+    headline = {
+        "Safe": "You're above the minimum",
+        "Close to the line": "You're close to the line",
+        "Condonation band": "Condonation may be possible",
+        "Below minimum": "Attendance is below the minimum",
+        "Can't recover": "The normal minimum is out of reach by the cutoff",
+        "Estimate": "Your attendance is an estimate",
+        "Not enough information": "Not enough information yet",
+        "Conditional": "Your result needs confirmation",
+    }[summary]
+    detail = "Your college confirms exam eligibility."
+    normal_trace = next(
+        (trace for trace in result.traces if trace.metric == "next_class_skip_count"), None
+    )
+    upcoming = normal_trace.inputs.get("upcoming") if normal_trace is not None else None
+    if (
+        summary in {"Safe", "Close to the line"}
+        and bool(ordered)
+        and all(bucket.threshold_met is True and bucket.quality == "exact" for bucket in ordered)
+        and not any(bucket.od_confirmation_needed for bucket in ordered)
+        and result.next_class_skip_count == 0
+    ):
+        summary, tone = "Above the minimum", "warning"
+        if isinstance(upcoming, ScheduledClassList) and upcoming.occurrences:
+            periods = upcoming.occurrences[0].scheduled_periods
+            period_word = "period" if periods == 1 else "periods"
+            headline = "You can't miss the next class"
+            detail = (
+                f"Your next class is {periods} {period_word}. Missing it would put you "
+                "below the normal minimum."
+            )
+        else:
+            headline = "You're above the minimum"
+    status_card(summary, headline, detail, tone, focus)
+    if focus is not None:
+        show_math("current attendance", focus.traces, subjects=subjects, bucket=focus, rules=rules)
+        attendance_value = attendance_text(focus).removeprefix("Attendance · ")
+        recovery_value = (
+            f"{recovery.date:{DATE_FORMAT}}"
+            if recovery.date is not None
+            else "Already passing"
+            if recovery.status == "already passing"
+            else "Unknown"
+            if recovery.status == "unknown"
+            else "Not available"
+        )
+        with st.container(key="overview-metrics"):
+            first, second, third = st.columns(3)
+            with first:
+                metric_tile("Attendance", attendance_value)
+            with second:
+                metric_tile(
+                    "Classes you can miss",
+                    number(result.next_class_skip_count),
+                    "Worst case estimate" if focus.quality == "estimate" else "",
+                )
+            with third:
+                metric_tile(
+                    "Recovery date",
+                    recovery_value,
+                    "Worst case estimate" if focus.quality == "estimate" else "",
+                )
+        show_math("attendance tile", focus.traces, subjects=subjects, bucket=focus, rules=rules)
+        show_math("classes you can miss", result.traces, subjects=subjects, rules=rules)
+        show_math(
+            "recovery date tile",
+            [recovery.trace, *(item.trace for item in recovery.requirements)],
+            subjects=subjects,
+            rules=rules,
+        )
+    elif headline == "You can't miss the next class":
+        show_math("next scheduled class", result.traces, subjects=subjects, rules=rules)
     render_rule_note(rules)
     for bucket in ordered:
         name = names[bucket.bucket_id]
         subject = name if rules.scope == "per_subject" else None
-        card(name, [attendance_text(bucket), f"Normal threshold · {number(bucket.threshold_pct)}%"])
+        if subject is not None:
+            subject_card(name, bucket, attendance_text(bucket))
         if bucket.threshold_met is False:
             failure = _too_low(bucket, subject)
             if bucket.in_condonation_band:

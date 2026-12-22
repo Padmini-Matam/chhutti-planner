@@ -6,6 +6,9 @@ showEmailPrompt = false
 [browser]
 gatherUsageStats = false
 
+[client]
+toolbarMode = "viewer"
+
 [logger]
 # Skip the startup banner and its public IP lookup in headless mode.
 hideWelcomeMessage = true

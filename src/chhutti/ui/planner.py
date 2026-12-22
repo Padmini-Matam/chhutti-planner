@@ -19,7 +19,7 @@ from chhutti.engine.models import (
 from chhutti.engine.schedule import Occurrence, last_counted_day
 from chhutti.engine.simulate import simulate_leave
 from chhutti.ui._session import DATE_FORMAT, DATE_INPUT_FORMAT
-from chhutti.ui.components import card
+from chhutti.ui.components import card, metric_tile
 from chhutti.ui.dashboard import (
     _action,
     _condonation,
@@ -200,10 +200,20 @@ def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePl
     names = bucket_names(state)
     subjects = {subject.id: subject.name for subject in state.timetable.subjects}
     st.subheader("Projected result")
-    status, rule_note = st.columns([3, 2])
-    with status:
+    buckets = result.projected.buckets
+    if any(bucket.threshold_met_with_provisional_od is False for bucket in buckets):
+        tone = "error"
+    elif any(
+        bucket.threshold_met is None
+        or bucket.quality != "exact"
+        or not bucket.threshold_met_without_provisional_od
+        for bucket in buckets
+    ):
+        tone = "warning"
+    else:
+        tone = "success"
+    with st.container(border=True, key=f"verdict-card-{tone}"):
         _cutoff_verdict(state, result)
-    with rule_note:
         render_rule_note(rules)
 
     st.subheader("Your attendance journey")
@@ -212,41 +222,77 @@ def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePl
         if result.projected.evaluated_at == state.semester.exam_cutoff_date
         else "Forecast horizon"
     )
-    for title, dashboard in (
-        ("Today", result.baseline),
-        ("Right after leave", result.post_leave),
-        (horizon, result.projected),
-    ):
-        if dashboard is None:
-            card(title, [f"{plan.end_date:{DATE_FORMAT}} · Unknown / unavailable"])
-            continue
-        for bucket in dashboard.buckets:
-            name = names[bucket.bucket_id]
-            card(
-                f"{title} · {name}",
-                [
-                    f"{dashboard.evaluated_at:{DATE_FORMAT}} · {attendance_text(bucket)}",
-                    f"Normal threshold · {number(bucket.threshold_pct)}%",
-                ],
-            )
-            show_math(
-                f"{name} · {title}",
-                bucket.traces,
-                subjects=subjects,
-                bucket=bucket,
-                rules=rules,
-            )
-            if bucket.in_condonation_band:
-                subject = name if rules.scope == "per_subject" else None
-                st.warning(f"{_too_low(bucket, subject)} {_condonation(bucket, rules)}")
-            if bucket.od_confirmation_needed:
-                st.warning("OD exclusions need confirmation.")
-                st.write(_action(bucket, None, bucket.next_class_skip_count))
-                if bucket.provisional_next_class_skip_count is not None:
-                    st.write(
-                        "If OD is confirmed, the provisional allowance is "
-                        f"{bucket.provisional_next_class_skip_count} scheduled classes."
+    with st.container(key="journey"):
+        columns = st.columns(4)
+        for column, (title, dashboard) in zip(
+            columns,
+            (
+                ("Today", result.baseline),
+                ("Right after leave", result.post_leave),
+                (horizon, result.projected),
+            ),
+            strict=False,
+        ):
+            with column:
+                if dashboard is None:
+                    card(title, [f"{plan.end_date:{DATE_FORMAT}} · Unknown / unavailable"])
+                    continue
+                for bucket in dashboard.buckets:
+                    name = names[bucket.bucket_id]
+                    tile_tone = (
+                        "warning"
+                        if bucket.quality != "exact" or bucket.od_confirmation_needed
+                        else "error"
+                        if bucket.threshold_met is False
+                        else "success"
+                        if bucket.threshold_met is True
+                        else "warning"
                     )
+                    metric_tile(
+                        f"{title} · {name}",
+                        attendance_text(bucket),
+                        f"{dashboard.evaluated_at:{DATE_FORMAT}} · minimum "
+                        f"{number(bucket.threshold_pct)}%",
+                        tone=tile_tone,
+                    )
+                    show_math(
+                        f"{name} · {title}",
+                        bucket.traces,
+                        subjects=subjects,
+                        bucket=bucket,
+                        rules=rules,
+                    )
+                    if bucket.in_condonation_band:
+                        subject = name if rules.scope == "per_subject" else None
+                        st.warning(f"{_too_low(bucket, subject)} {_condonation(bucket, rules)}")
+                    if bucket.od_confirmation_needed:
+                        st.warning("OD exclusions need confirmation.")
+                        st.write(_action(bucket, None, bucket.next_class_skip_count))
+                        if bucket.provisional_next_class_skip_count is not None:
+                            st.write(
+                                "If OD is confirmed, the provisional allowance is "
+                                f"{bucket.provisional_next_class_skip_count} scheduled classes."
+                            )
+        with columns[3]:
+            if result.recovery is None:
+                metric_tile("Recovery date", "Unavailable")
+            else:
+                value = (
+                    f"{result.recovery.date:{DATE_FORMAT}}"
+                    if result.recovery.date is not None
+                    else "Already passing"
+                    if result.recovery.status == "already passing"
+                    else "Unknown"
+                    if result.recovery.status == "unknown"
+                    else "Not available"
+                )
+                metric_tile("Recovery date", value)
+                show_math(
+                    "recovery date tile",
+                    [result.recovery.trace, *(item.trace for item in result.recovery.requirements)],
+                    subjects=subjects,
+                    rules=rules,
+                )
     for warning in dict.fromkeys(result.warnings):
         if warning != OD_NOT_RECOGNISED and not any(
             warning.startswith(f"{bucket.bucket_id}: ") for bucket in result.projected.buckets
@@ -254,13 +300,18 @@ def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePl
             st.write(warning)
 
     traces = {trace.inputs["occurrence_id"]: trace for trace in result.traces}
-    _missed_classes(
-        "Classes missed during leave", result.missed_occurrences, subjects, traces, rules
-    )
-    if plan.attend_until_date is not None:
+    with st.container(border=True, key="missed-card"):
         _missed_classes(
-            "Absences before leave", result.pre_leave_missed_occurrences, subjects, traces, rules
+            "Classes missed during leave", result.missed_occurrences, subjects, traces, rules
         )
+        if plan.attend_until_date is not None:
+            _missed_classes(
+                "Absences before leave",
+                result.pre_leave_missed_occurrences,
+                subjects,
+                traces,
+                rules,
+            )
     if result.recovery is not None:
         _recovery(result.recovery, subjects, rules)
     else:
@@ -273,7 +324,9 @@ def render_planner(
 ) -> None:
     """Preview leave without applying the scenario to attendance records."""
     st.header("Leave planner")
-    if plan := _read_plan(state, ledger.evaluated_at):
+    with st.container(border=True, key="planner-form"):
+        plan = _read_plan(state, ledger.evaluated_at)
+    if plan:
         result = simulate_leave(
             ledger,
             schedule,

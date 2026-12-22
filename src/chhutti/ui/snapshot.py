@@ -106,11 +106,11 @@ def render_snapshot(state: BackupState | None, today: date) -> None:
     """Edit a dated starting snapshot without changing it on invalid submission."""
     st.header("4. Starting attendance")
     if state is None:
-        st.info("Save a semester to enter your starting attendance.")
+        st.info("Save a semester to enter your starting attendance.", icon=":material/info:")
         return
     rule = state.rule_pack
     if rule.scope == "per_subject" and not state.timetable.subjects:
-        st.info("Add your subjects to the timetable first.")
+        st.info("Add your subjects to the timetable first.", icon=":material/info:")
         return
     snapshot = state.snapshot
     st.caption(f"Saved snapshot · {snapshot.quality.capitalize()} · {snapshot.as_of:{DATE_FORMAT}}")

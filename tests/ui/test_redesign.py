@@ -1,6 +1,7 @@
 """Exercise redesign states with synthetic attendance and real engine results."""
 
 from datetime import date
+from decimal import Decimal
 from html import unescape
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from streamlit.testing.v1 import AppTest
 from chhutti.adapters.yaml_rules import load_rule_pack
 from chhutti.engine.models import AttendanceBucket, AttendanceSnapshot, PeriodRange
 from chhutti.samples import per_subject_sample, stanley_sample
-from chhutti.ui import planner, setup
+from chhutti.ui import dashboard, planner, setup
 
 ROOT = Path(__file__).resolve().parents[2]
 TODAY = date(2026, 12, 11)
@@ -103,7 +104,7 @@ def test_subject_name_is_escaped(monkeypatch: pytest.MonkeyPatch) -> None:
     app.session_state["route"] = "Overview"
     app.run()
     assert not app.exception
-    cards = [item.value for item in app.markdown if '<section class="ch-card"' in item.value]
+    cards = [item.value for item in app.markdown if '<section class="ch-card' in item.value]
     assert any("&lt;script&gt;" in item for item in cards)
     assert all("<script>" not in item for item in cards)
 
@@ -131,7 +132,7 @@ def test_missing_post_leave_and_recovery_are_not_replaced(monkeypatch: pytest.Mo
     next(item for item in app.date_input if item.label == "Leave end").set_value(date(2026, 12, 25))
     next(item for item in app.button if item.label == "Plan leave").click().run()
     assert not app.exception
-    cards = [item.value for item in app.markdown if '<section class="ch-card"' in item.value]
+    cards = [item.value for item in app.markdown if '<section class="ch-card' in item.value]
     post = next(item for item in cards if "Right after leave" in item)
     assert "Unknown / unavailable" in post
     assert "Attendance ·" not in post
@@ -169,3 +170,51 @@ def test_empty_page_loads_sample_into_overview(monkeypatch: pytest.MonkeyPatch) 
     other = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20).run()
     assert other.session_state["route"] == "Welcome"
     assert "setup_state" not in other.session_state
+
+
+def test_zero_skip_explains_the_traced_next_lab(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The zero-skip headline uses the actual upcoming occurrence, not a guessed weight."""
+    today = date(2026, 12, 16)
+    monkeypatch.setattr(setup, "local_today", lambda: today)
+    rules = load_rule_pack(ROOT / "rule_packs" / "stanley-ou-2023.yaml")
+    state = stanley_sample(rules, TODAY)
+    state.snapshot = state.snapshot.model_copy(update={"as_of": today})
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20)
+    app.session_state["setup_state"] = state
+    app.session_state["navigation"] = "Overview"
+    app.session_state["route"] = "Overview"
+    app.run()
+    assert not app.exception
+    status = next(item.value for item in app.markdown if 'class="ch-card ch-status' in item.value)
+    assert "Above the minimum" in status
+    assert "You can&#x27;t miss the next class" in status
+    assert "next class is 3 periods" in status
+    assert 'stroke-dasharray="0 75 1 100"' in status
+    assert "77%" not in status
+    assert any(item.label == "Show the math for classes you can miss" for item in app.expander)
+
+
+def test_trace_rows_label_round_and_pluralize_inputs() -> None:
+    """Trace formatting distinguishes class weights, buffers, percentages and recovery."""
+    theory = dict(dashboard._input_rows({"w": 1}, {}, "periods", metric="margin_theory_classes"))
+    lab = dict(dashboard._input_rows({"w": 3}, {}, "periods", metric="margin_lab_classes"))
+    assert theory["Periods per theory class"] == "1"
+    assert lab["Periods per lab class"] == "3"
+    rows = dict(
+        dashboard._input_rows(
+            {
+                "threshold_pct": Decimal("77"),
+                "eligibility_pct": Decimal("66.6666666667"),
+                "A": 1,
+                "status": "found",
+            },
+            {},
+            "periods",
+            metric="buffer_safe_skip_periods",
+            display_digits=2,
+        )
+    )
+    assert rows["Required percentage with safety buffer"] == "77%"
+    assert rows["Percentage used for eligibility"] == "66.67%"
+    assert rows["Attended total (A)"] == "1 period"
+    assert rows["Recovery outcome"] == "Recovery date found"

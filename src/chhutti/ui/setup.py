@@ -1,6 +1,7 @@
 """Guide students through setup and manage personal backups in memory."""
 
 from datetime import UTC, date, datetime
+from html import escape
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -185,13 +186,14 @@ def _render_rules(state: BackupState | None, choices: dict[str, RulePack]) -> Ru
     else:
         rule = choices[selection]
 
-    st.subheader("Not yet confirmed")
+    st.markdown('<span class="ch-chip">Not yet confirmed</span>', unsafe_allow_html=True)
     if rule is None:
         st.caption("Enter your college's rules to see which details need confirmation.")
     else:
         items = unverified_items(rule)
-        for item in items:
-            st.text(f"• {item}")
+        with st.expander("Rule details"):
+            for item in items:
+                st.markdown(f'<p class="ch-rule-detail">{escape(item)}</p>', unsafe_allow_html=True)
         if not items:
             st.caption("No unconfirmed items are listed for these rules.")
     if state and (
@@ -208,7 +210,7 @@ def _render_rules(state: BackupState | None, choices: dict[str, RulePack]) -> Ru
 def _render_semester(state: BackupState | None, rule: RulePack | None) -> None:
     st.header("2. Semester")
     if rule is None:
-        st.info("Enter your college's rules first.")
+        st.info("Enter your college's rules first.", icon=":material/info:")
         return
     semester = state.semester if state else None
     key = widget_key("semester", "dates")
@@ -359,7 +361,7 @@ def _render_backup_body(state: BackupState | None, today: date) -> None:
 
 
 def _render_backup(state: BackupState | None, today: date) -> None:
-    with st.container(border=True):
+    with st.container(border=True, key="setup-card-backup"):
         _render_backup_body(state, today)
 
 
@@ -380,6 +382,12 @@ def render_setup(rule_dir: Path, today: date) -> None:
     """Render the complete setup and snapshot update flow."""
     st.header("Setup")
     st.caption("Set your rules, semester, timetable and attendance. Return here to update them.")
+    st.markdown(
+        '<div class="ch-stepper" aria-label="Setup steps">'
+        "<span>1<br>Rules</span><span>2<br>Semester</span>"
+        "<span>3<br>Timetable</span><span>4<br>Starting attendance</span></div>",
+        unsafe_allow_html=True,
+    )
     clear_prepared_backup()
     choices = {
         _STANLEY: load_rule_pack(rule_dir / "stanley-ou-2023.yaml"),
@@ -392,30 +400,48 @@ def render_setup(rule_dir: Path, today: date) -> None:
     sample_allowed = state is None or st.checkbox(
         "Replace my semester with sample data", key=widget_key("semester", "sample_reset")
     )
-    if (
-        st.button("Try with sample data", disabled=not sample_allowed, icon=":material/science:")
-        and sample_allowed
-    ):
-        load_sample(rule_dir, today)
-    if (
-        st.button(
-            "Made-up per-subject college", disabled=not sample_allowed, icon=":material/school:"
-        )
-        and sample_allowed
-    ):
-        st.session_state.pop("custom_setup_rule", None)
-        st.session_state.pending_navigation = "Overview"
-        save_state(
-            per_subject_sample(choices[_EXAMPLE], today),
-            "Loaded the made-up per-subject college.",
-            *_ALL_SECTIONS,
-        )
+    with st.container(key="sample-actions"):
+        st.caption("Try a sample")
+        first, second = st.columns(2)
+        with first:
+            if (
+                st.button(
+                    "Try with sample data",
+                    disabled=not sample_allowed,
+                    icon=":material/science:",
+                    width="stretch",
+                )
+                and sample_allowed
+            ):
+                load_sample(rule_dir, today)
+        with second:
+            if (
+                st.button(
+                    "Made-up per-subject college",
+                    disabled=not sample_allowed,
+                    icon=":material/school:",
+                    width="stretch",
+                )
+                and sample_allowed
+            ):
+                st.session_state.pop("custom_setup_rule", None)
+                st.session_state.pending_navigation = "Overview"
+                save_state(
+                    per_subject_sample(choices[_EXAMPLE], today),
+                    "Loaded the made-up per-subject college.",
+                    *_ALL_SECTIONS,
+                )
     if state:
         st.text(state.semester.label)
 
-    rule = _render_rules(state, choices)
-    _render_semester(state, rule)
-    render_timetable(state, rule)
-    render_snapshot(state, today)
-    render_cancellations(state, today)
+    with st.container(border=True, key="setup-card-rules"):
+        rule = _render_rules(state, choices)
+    with st.container(border=True, key="setup-card-semester"):
+        _render_semester(state, rule)
+    with st.container(border=True, key="setup-card-timetable"):
+        render_timetable(state, rule)
+    with st.container(border=True, key="setup-card-snapshot"):
+        render_snapshot(state, today)
+    with st.container(border=True, key="setup-card-cancellations"):
+        render_cancellations(state, today)
     _render_backup(state, today)
