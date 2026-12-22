@@ -35,8 +35,10 @@ def header(label: str | None, cutoff: date | None) -> None:
 def header_chip(label: str | None, cutoff: date | None) -> None:
     """Render the current rule and cutoff when available."""
     if label and cutoff:
+        text = f"{label} · Cutoff {cutoff:%d %b %Y}"
         st.markdown(
-            f'<span class="ch-header-chip">{escape(label)} · Cutoff {cutoff:%d %b %Y}</span>',
+            f'<span class="ch-header-chip" title="{escape(text, quote=True)}" '
+            f'aria-label="{escape(text, quote=True)}">{escape(text)}</span>',
             unsafe_allow_html=True,
         )
 
@@ -76,14 +78,26 @@ def gauge(bucket: BucketResult) -> str:
 
 
 def status_card(
-    badge: str, headline: str, detail: str, tone: str, bucket: BucketResult | None
+    badge: str,
+    headline: str,
+    detail: str,
+    tone: str,
+    bucket: BucketResult | None,
+    *,
+    estimate_caption: str = "",
 ) -> None:
     """Display an accessible status, with a gauge only for exact attendance."""
     ring = gauge(bucket) if bucket is not None else ""
     st.markdown(
         f'<section class="ch-card ch-status {escape(tone, quote=True)}"><div>'
         f'<span class="ch-badge {escape(tone, quote=True)}">{_STATUS_ICON}{escape(badge)}</span>'
-        f"<h2>{escape(headline)}</h2><p>{escape(detail)}</p></div>{ring}"
+        f"<h2>{escape(headline)}</h2>"
+        + (
+            f'<p class="ch-estimate-caption">{escape(estimate_caption)}</p>'
+            if estimate_caption
+            else ""
+        )
+        + f"<p>{escape(detail)}</p></div>{ring}"
         + (
             f'<div class="ch-status-scope">{_SCHOOL_ICON}'
             "Your college counts all subjects together.</div>"
@@ -95,16 +109,19 @@ def status_card(
     )
 
 
-def metric_tile(label: str, value: str, detail: str = "", *, tone: str = "") -> None:
+def metric_tile(
+    label: str, value: str, detail: str = "", *, tone: str = "", nowrap: bool = False
+) -> None:
     """Render an escaped, noninteractive metric tile."""
+    value_class = ' class="ch-nowrap"' if nowrap else ""
     st.markdown(
         f'<section class="ch-card ch-tile {escape(tone, quote=True)}"><span>{escape(label)}</span>'
-        f"<strong>{escape(value)}</strong><small>{escape(detail)}</small></section>",
+        f"<strong{value_class}>{escape(value)}</strong><small>{escape(detail)}</small></section>",
         unsafe_allow_html=True,
     )
 
 
-def subject_card(name: str, bucket: BucketResult, attendance: str) -> None:
+def subject_card(name: str, bucket: BucketResult, attendance: str, detail: str = "") -> None:
     """Show an exact subject's traced value and threshold, or an unplotted range."""
     bar = ""
     if bucket.quality == "exact" and bucket.display_pct is not None:
@@ -118,7 +135,8 @@ def subject_card(name: str, bucket: BucketResult, attendance: str) -> None:
     st.markdown(
         f'<section class="ch-card ch-subject {tone}"><div class="ch-subject-head">'
         f"<strong>{escape(name)}</strong><span>{escape(attendance)}</span></div>{bar}"
-        f"<small>Normal threshold · {_pct(bucket.threshold_pct)}%</small></section>",
+        f"<small>Normal threshold · {_pct(bucket.threshold_pct)}%</small>"
+        f'<p class="ch-subject-detail">{escape(detail)}</p></section>',
         unsafe_allow_html=True,
     )
 

@@ -38,6 +38,7 @@ _STANLEY = "Stanley 2023–24"
 _EXAMPLE = "Per-subject example"
 _CUSTOM = "My college's rules"
 _ALL_SECTIONS = ("rules", "semester", "timetable", "snapshot", "cancellations", "backup")
+_SAMPLE_DATE = date(2026, 12, 11)
 
 
 def _save_rule(state: BackupState, rule: RulePack) -> None:
@@ -363,6 +364,8 @@ def _render_backup_body(state: BackupState | None, today: date) -> None:
             st.error(str(error))
         else:
             st.session_state.pop("custom_setup_rule", None)
+            st.session_state.pop("sample_semester_id", None)
+            st.session_state.pop("evaluation_override", None)
             save_state(restored, "Backup loaded.", *_ALL_SECTIONS)
 
 
@@ -381,7 +384,10 @@ def load_sample(rule_dir: Path, today: date) -> None:
     rule = load_rule_pack(rule_dir / "stanley-ou-2023.yaml")
     st.session_state.pop("custom_setup_rule", None)
     st.session_state.pending_navigation = "Overview"
-    save_state(stanley_sample(rule, today), "Loaded a made-up Stanley semester.", *_ALL_SECTIONS)
+    sample = stanley_sample(rule, _SAMPLE_DATE)
+    st.session_state.sample_semester_id = sample.semester.id
+    st.session_state.pop("evaluation_override", None)
+    save_state(sample, "Loaded a made-up Stanley semester.", *_ALL_SECTIONS)
 
 
 def render_setup(rule_dir: Path, today: date) -> None:
@@ -434,8 +440,11 @@ def render_setup(rule_dir: Path, today: date) -> None:
             ):
                 st.session_state.pop("custom_setup_rule", None)
                 st.session_state.pending_navigation = "Overview"
+                sample = per_subject_sample(choices[_EXAMPLE], _SAMPLE_DATE)
+                st.session_state.sample_semester_id = sample.semester.id
+                st.session_state.pop("evaluation_override", None)
                 save_state(
-                    per_subject_sample(choices[_EXAMPLE], today),
+                    sample,
                     "Loaded the made-up per-subject college.",
                     *_ALL_SECTIONS,
                 )

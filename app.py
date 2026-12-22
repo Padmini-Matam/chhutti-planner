@@ -19,6 +19,20 @@ def _select_page() -> None:
     st.session_state.route = st.session_state.navigation
 
 
+def _change_date_enabled() -> None:
+    if st.session_state.use_other_date and st.session_state.chosen_as_of is not None:
+        st.session_state.evaluation_override = st.session_state.chosen_as_of
+    else:
+        st.session_state.pop("evaluation_override", None)
+
+
+def _change_date_value() -> None:
+    if st.session_state.chosen_as_of is None:
+        st.session_state.pop("evaluation_override", None)
+    else:
+        st.session_state.evaluation_override = st.session_state.chosen_as_of
+
+
 st.set_page_config(page_title="Chhutti")
 apply_theme()
 state = st.session_state.get("setup_state")
@@ -58,23 +72,21 @@ elif page == "Plan leave":
     for key, value in st.session_state.get("saved_planner_widgets", {}).items():
         if key not in st.session_state:
             st.session_state[key] = value
-today = local_today()
+real_today = local_today()
 state = st.session_state.get("setup_state")
 ready = state is not None and bool(state.timetable.subjects)
+is_sample = bool(state and st.session_state.get("sample_semester_id") == state.semester.id)
+default_date = state.snapshot.as_of if is_sample else real_today
+today = st.session_state.get("evaluation_override", default_date)
 rule_dir = Path(__file__).resolve().parent / "rule_packs"
-if ready and page == "Overview":
-    st.header("Overview")
-if ready:
-    with st.container(key="date-control"):
-        with st.expander("Check a different date"):
-            if st.checkbox("Use a different as-of date"):
-                today = st.date_input("As of", today, format=DATE_INPUT_FORMAT) or today
+if ready and is_sample and page in {"Overview", "Plan leave"}:
+    st.caption(f"Sample shown as of {today:{DATE_FORMAT}}")
 
 if page == "Welcome":
     with st.container(key="welcome-body"):
         render_welcome(rule_dir, today)
 elif page == "Setup":
-    render_setup(rule_dir, today)
+    render_setup(rule_dir, real_today)
 elif not ready:
     card(
         "Let's get started",
@@ -105,8 +117,23 @@ else:
             upcoming_occurrences=schedule,
             exam_cutoff_date=state.semester.exam_cutoff_date,
         )
-        render_dashboard(state, dashboard, ledger, schedule)
+        render_dashboard(state, dashboard, ledger, schedule, sample=is_sample)
     else:
-        render_planner(state, ledger, schedule)
+        render_planner(state, ledger, schedule, sample=is_sample)
+
+if ready and page == "Overview":
+    st.session_state.use_other_date = "evaluation_override" in st.session_state
+    st.session_state.chosen_as_of = today
+    with st.container(key="date-control"):
+        with st.expander("Check a different date"):
+            if st.checkbox(
+                "Use a different as-of date", key="use_other_date", on_change=_change_date_enabled
+            ):
+                st.date_input(
+                    "As of",
+                    format=DATE_INPUT_FORMAT,
+                    key="chosen_as_of",
+                    on_change=_change_date_value,
+                )
 
 privacy_footer()

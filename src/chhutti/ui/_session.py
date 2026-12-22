@@ -48,6 +48,9 @@ def clear_prepared_backup() -> None:
 def save_state(state: BackupState, message: str, *refresh: str) -> None:
     """Keep a validated update in this session and refresh affected widgets."""
     st.session_state.setup_state = state
+    if st.session_state.get("sample_semester_id") not in (None, state.semester.id):
+        st.session_state.pop("sample_semester_id", None)
+        st.session_state.pop("evaluation_override", None)
     st.session_state.setup_notice = message
     clear_prepared_backup()
     st.session_state.pop("backup_downloaded_at", None)

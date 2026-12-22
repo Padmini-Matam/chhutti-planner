@@ -38,15 +38,26 @@ _LEAVE_TYPES: dict[str, Literal["personal", "medical", "od"]] = {
 }
 
 
-def _read_plan(state: BackupState, evaluation_date: date) -> LeavePlan | None:
+def _read_plan(
+    state: BackupState, evaluation_date: date, schedule: Sequence[Occurrence], *, sample: bool
+) -> LeavePlan | None:
     key = f"planner_{state.semester.id}"
+    default_date = (
+        next(
+            (occurrence.date for occurrence in schedule if occurrence.date > evaluation_date), None
+        )
+        if sample
+        else None
+    )
     first, second = st.columns(2)
     with first:
         start = st.date_input(
-            "Leave start", value=None, format=DATE_INPUT_FORMAT, key=f"{key}_start"
+            "Leave start", value=default_date, format=DATE_INPUT_FORMAT, key=f"{key}_start"
         )
     with second:
-        end = st.date_input("Leave end", value=None, format=DATE_INPUT_FORMAT, key=f"{key}_end")
+        end = st.date_input(
+            "Leave end", value=default_date, format=DATE_INPUT_FORMAT, key=f"{key}_end"
+        )
     with st.container(key="leave-type"):
         selection = st.radio("Leave type", list(_LEAVE_TYPES), horizontal=True, key=f"{key}_type")
     approved = False
@@ -329,12 +340,15 @@ def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePl
 
 
 def render_planner(
-    state: BackupState, ledger: LedgerResult, schedule: Sequence[Occurrence]
+    state: BackupState,
+    ledger: LedgerResult,
+    schedule: Sequence[Occurrence],
+    *,
+    sample: bool = False,
 ) -> None:
     """Preview leave without applying the scenario to attendance records."""
     with st.container(border=True, key="planner-form"):
-        st.header("Leave planner")
-        plan = _read_plan(state, ledger.evaluated_at)
+        plan = _read_plan(state, ledger.evaluated_at, schedule, sample=sample)
     if plan:
         result = simulate_leave(
             ledger,

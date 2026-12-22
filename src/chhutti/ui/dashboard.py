@@ -255,10 +255,14 @@ def show_math(
     subjects: Mapping[str, str],
     rules: RulePack,
     bucket: BucketResult | None = None,
+    explanation: str = "",
 ) -> None:
     """Show human-readable calculations, assumptions and named input rows."""
     items = list(traces)
-    with st.expander(f"Show the math for {what}"):
+    key = f"math-{what}-{bucket.bucket_id}" if bucket is not None else f"math-{what}"
+    with st.expander(f"Show the math for {what}", key=key):
+        if explanation:
+            st.write(explanation)
         unit = "classes" if rules.counting.mode == "sessions" else "periods"
         if bucket is not None:
             if bucket.display_pct is None:
@@ -525,13 +529,14 @@ def render_bucket(
     show_math(what, traces, subjects=subjects, bucket=bucket, rules=rules)
 
 
-def render_rule_note(rules: RulePack) -> None:
+def render_rule_note(rules: RulePack, *, compact: bool = False) -> None:
     """Keep policy uncertainties visible even when a calculation is unavailable."""
     items = unverified_items(rules)
     if items:
-        with st.container(key="rule-note"):
-            st.warning("Rules need confirmation", icon=":material/info:")
-            with st.expander("Rule details"):
+        with st.container(key="rule-note-compact" if compact else "rule-note"):
+            if not compact:
+                st.warning("Rules need confirmation", icon=":material/info:")
+            with st.expander("Rules need confirmation" if compact else "Rule details"):
                 for item in items:
                     st.write(f"- {item}")
 
@@ -560,21 +565,22 @@ def render_recent_classes(state: BackupState, ledger: LedgerResult) -> None:
         session.id: session.start_time
         for session in [*state.timetable.slots, *state.timetable.extra_sessions]
     }
-    st.subheader(f"Since your last update ({state.snapshot.as_of:%d/%m})")
-    st.write("Until you update these classes, the worst case counts them as missed.")
-    if st.button("I attended all of these", type="primary"):
-        _save_recent_classes(state, classes, "present")
-    for item in classes:
-        starts = times[item.occurrence_id.rpartition("@")[0]]
-        label = f"{item.date:{DATE_FORMAT}} at {starts:%H:%M} · {subjects[item.subject_id]}"
-        with st.container(horizontal=True, vertical_alignment="center"):
-            st.write(label)
-            if st.button(
-                "I missed this",
-                key=f"missed_{state.semester.id}_{item.occurrence_id}",
-                help=f"Record this class as missed. {label}",
-            ):
-                _save_recent_classes(state, (item,), "absent")
+    with st.container(border=True, key="recent-classes"):
+        st.subheader(f"Since your last update ({state.snapshot.as_of:%d/%m})")
+        st.write("Until you update these classes, the worst case counts them as missed.")
+        if st.button("I attended all of these", type="primary"):
+            _save_recent_classes(state, classes, "present")
+        for item in classes:
+            starts = times[item.occurrence_id.rpartition("@")[0]]
+            label = f"{item.date:{DATE_FORMAT}} at {starts:%H:%M} · {subjects[item.subject_id]}"
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.write(label)
+                if st.button(
+                    "I missed this",
+                    key=f"missed_{state.semester.id}_{item.occurrence_id}",
+                    help=f"Record this class as missed. {label}",
+                ):
+                    _save_recent_classes(state, (item,), "absent")
 
 
 def render_dashboard(
@@ -582,6 +588,8 @@ def render_dashboard(
     result: DashboardResult,
     ledger: LedgerResult,
     schedule: Iterable[Occurrence],
+    *,
+    sample: bool = False,
 ) -> None:
     """Render the verdict and action above the dated attendance details."""
     rules = state.rule_pack
@@ -604,7 +612,8 @@ def render_dashboard(
         state.semester.exam_cutoff_date,
         subjects=state.timetable.subjects,
     )
-    st.caption(f"{state.semester.label} · As of {result.evaluated_at:{DATE_FORMAT}}")
+    if not sample:
+        st.caption(f"{state.semester.label} · As of {result.evaluated_at:{DATE_FORMAT}}")
     if result.overall_status == "unknown" or any(
         bucket.quality == "unknown" or bucket.threshold_met is None for bucket in ordered
     ):
@@ -635,6 +644,23 @@ def render_dashboard(
         "Conditional": "Your result needs confirmation",
     }[summary]
     detail = "Your college confirms exam eligibility."
+    estimate_caption = ""
+    if focus is not None and focus.quality == "estimate":
+        if focus.worst_case_pct is not None and focus.best_case_pct is not None:
+            headline = f"{number(focus.worst_case_pct)}% – {number(focus.best_case_pct)}%"
+        if focus.unrecorded_only_count is not None:
+            count = focus.unrecorded_only_count
+            estimate_caption = f"Estimate · {count} unrecorded {_class_word(count)}"
+        else:
+            estimate_caption = "Estimate"
+    if focus is not None and focus.threshold_met is False:
+        detail = _too_low(focus, None)
+        if focus.in_condonation_band:
+            detail += f" {_condonation(focus, rules)}"
+    elif focus is not None and focus.status_reason and focus.status != "compliant":
+        detail = focus.status_reason.capitalize() + "."
+    if focus is not None and focus.od_confirmation_needed:
+        detail += " " + _action(focus, None, focus.next_class_skip_count)
     normal_trace = next(
         (trace for trace in result.traces if trace.metric == "next_class_skip_count"), None
     )
@@ -657,23 +683,32 @@ def render_dashboard(
             )
         else:
             headline = "You're above the minimum"
-    status_card(summary, headline, detail, tone, focus)
+    status_card(summary, headline, detail, tone, focus, estimate_caption=estimate_caption)
+    recovery_value = (
+        f"{recovery.date:{DATE_FORMAT}}"
+        if recovery.date is not None
+        else "Already passing"
+        if recovery.status == "already passing"
+        else "Unknown"
+        if recovery.status == "unknown"
+        else "Not available"
+    )
     if focus is not None:
         show_math("current attendance", focus.traces, subjects=subjects, bucket=focus, rules=rules)
-        attendance_value = attendance_text(focus).removeprefix("Attendance · ")
-        recovery_value = (
-            f"{recovery.date:{DATE_FORMAT}}"
-            if recovery.date is not None
-            else "Already passing"
-            if recovery.status == "already passing"
-            else "Unknown"
-            if recovery.status == "unknown"
-            else "Not available"
-        )
+        if (
+            focus.quality == "estimate"
+            and focus.worst_case_pct is not None
+            and focus.best_case_pct is not None
+        ):
+            attendance_value = f"{number(focus.worst_case_pct)}–{number(focus.best_case_pct)}%"
+            attendance_detail = "worst – best case"
+        else:
+            attendance_value = attendance_text(focus).removeprefix("Attendance · ")
+            attendance_detail = ""
         with st.container(key="overview-metrics"):
             first, second, third = st.columns(3)
             with first:
-                metric_tile("Attendance", attendance_value)
+                metric_tile("Attendance", attendance_value, attendance_detail)
                 show_math(
                     "attendance tile", focus.traces, subjects=subjects, bucket=focus, rules=rules
                 )
@@ -683,42 +718,62 @@ def render_dashboard(
                     number(result.next_class_skip_count),
                     "Worst case estimate" if focus.quality == "estimate" else "",
                 )
-                show_math("classes you can miss", result.traces, subjects=subjects, rules=rules)
+                provisional = focus.provisional_next_class_skip_count
+                show_math(
+                    "classes you can miss",
+                    [*result.traces, *focus.traces],
+                    subjects=subjects,
+                    rules=rules,
+                    explanation=(
+                        f"If OD is confirmed, the provisional allowance is {provisional} "
+                        f"scheduled {_class_word(provisional)}."
+                        if focus.od_confirmation_needed and provisional is not None
+                        else ""
+                    ),
+                )
             with third:
                 metric_tile(
                     "Recovery date",
                     recovery_value,
                     "Worst case estimate" if focus.quality == "estimate" else "",
+                    nowrap=recovery.date is not None,
                 )
                 show_math(
                     "recovery date tile",
-                    [recovery.trace, *(item.trace for item in recovery.requirements)],
+                    [
+                        recovery.trace,
+                        *(item.trace for item in recovery.requirements),
+                        *(focus.traces if focus.threshold_met is False else ()),
+                    ],
                     subjects=subjects,
                     rules=rules,
+                    explanation=(
+                        f"{recovery.reason} {_action(focus, None, focus.next_class_skip_count)}"
+                        if focus.threshold_met is False
+                        else recovery.reason
+                    ),
                 )
     elif headline == "You can't miss the next class":
         show_math("next scheduled class", result.traces, subjects=subjects, rules=rules)
-    render_rule_note(rules)
+    render_rule_note(rules, compact=True)
 
     def render_bucket(bucket: BucketResult) -> None:
         name = names[bucket.bucket_id]
         subject = name if rules.scope == "per_subject" else None
-        if subject is not None:
-            subject_card(name, bucket, attendance_text(bucket))
+        detail = _action(bucket, subject, bucket.next_class_skip_count)
         if bucket.threshold_met is False:
-            failure = _too_low(bucket, subject)
+            detail = _too_low(bucket, subject) + " " + detail
             if bucket.in_condonation_band:
-                st.warning(f"{failure} {_condonation(bucket, rules)}")
-            else:
-                st.error(failure)
-        if bucket.status_reason and bucket.status != "compliant":
-            st.write(bucket.status_reason.capitalize() + ".")
-        st.write(_action(bucket, subject, bucket.next_class_skip_count))
+                detail += " " + _condonation(bucket, rules)
+        elif bucket.status_reason and bucket.status != "compliant":
+            detail = bucket.status_reason.capitalize() + ". " + detail
         if bucket.od_confirmation_needed and bucket.provisional_next_class_skip_count is not None:
-            st.write(
-                "If OD is confirmed, the provisional allowance is "
-                f"{bucket.provisional_next_class_skip_count} scheduled classes."
+            provisional = bucket.provisional_next_class_skip_count
+            detail += (
+                f" If OD is confirmed, the provisional allowance is {provisional} "
+                f"scheduled {_class_word(provisional)}."
             )
+        subject_card(name, bucket, attendance_text(bucket), detail)
         show_math(name, bucket.traces, subjects=subjects, bucket=bucket, rules=rules)
 
     if rules.scope == "per_subject":
@@ -736,28 +791,14 @@ def render_dashboard(
                     tone = "error" if second_bucket.threshold_met is False else "normal"
                     with st.container(border=True, key=f"subject-{tone}-{second_bucket.bucket_id}"):
                         render_bucket(second_bucket)
-    else:
-        for bucket in ordered:
-            render_bucket(bucket)
-
-    st.subheader("Recovery")
-    if recovery.date is not None:
-        st.write(f"First recovery date · {recovery.date:{DATE_FORMAT}}")
-    elif recovery.status == "already passing":
-        st.write("Already meeting the minimum")
-    elif recovery.status == "not before horizon":
-        st.write("Not within the forecast horizon")
-    elif recovery.status in {"not before cutoff", "impossible"}:
-        st.write("Can't reach the normal minimum by the cutoff under the attend-all assumption.")
-    else:
-        st.write("Not enough information")
-    st.write(recovery.reason)
-    show_math(
-        "recovery",
-        [recovery.trace, *(requirement.trace for requirement in recovery.requirements)],
-        subjects=subjects,
-        rules=rules,
-    )
+        metric_tile("Recovery date", recovery_value, nowrap=recovery.date is not None)
+        show_math(
+            "recovery date tile",
+            [recovery.trace, *(requirement.trace for requirement in recovery.requirements)],
+            subjects=subjects,
+            rules=rules,
+            explanation=recovery.reason,
+        )
 
     for warning in result.warnings:
         if not any(warning.startswith(f"{bucket.bucket_id}: ") for bucket in result.buckets):
