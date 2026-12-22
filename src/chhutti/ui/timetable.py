@@ -106,7 +106,15 @@ def _render_import(state: BackupState | None, rule: RulePack) -> None:
         )
     if result.dropped_records or result.dropped_snapshot_subject_ids or result.dropped_leave_plans:
         message += " Entries that no longer match the timetable were removed."
-    save_state(updated, message, "semester", "timetable", "snapshot", "cancellations")
+    save_state(
+        updated,
+        message,
+        "semester",
+        "timetable",
+        "snapshot",
+        "cancellations",
+        reset_evaluation=True,
+    )
 
 
 def _editor_rows(timetable: Timetable) -> pd.DataFrame:
@@ -228,6 +236,7 @@ def _save_rows(rows: pd.DataFrame, state: BackupState) -> None:
         "timetable",
         "snapshot",
         "cancellations",
+        reset_evaluation=st.session_state.get("sample_semester_id") == state.semester.id,
     )
 
 
@@ -264,7 +273,7 @@ def render_timetable(state: BackupState | None, rule: RulePack | None) -> None:
     """Offer imported or manually entered weekly timetables and class-only export."""
     st.header("3. Timetable")
     if rule is None:
-        st.info("Choose your college rules first.")
+        st.info("Choose your college rules first.", icon=":material/info:")
         return
     method = st.radio("Timetable setup", ["Enter or edit classes", "Import a class timetable"])
     if method == "Import a class timetable":
@@ -295,7 +304,7 @@ def render_timetable(state: BackupState | None, rule: RulePack | None) -> None:
         if submitted:
             _save_rows(rows, state)
     else:
-        st.info("Save the semester dates to enter your classes.")
+        st.info("Save the semester dates to enter your classes.", icon=":material/info:")
     if state and state.timetable.subjects:
         try:
             data = export_timetable(state)
@@ -315,12 +324,12 @@ def render_cancellations(state: BackupState | None, today: date) -> None:
     """Add or remove a cancellation for a scheduled occurrence."""
     st.header("5. Cancellations")
     if state is None or not state.timetable.subjects:
-        st.info("Add your classes to see the upcoming schedule.")
+        st.info("Add your classes to see the upcoming schedule.", icon=":material/info:")
         return
     semester, timetable, rule = state.semester, state.timetable, state.rule_pack
     last = last_counted_day(semester, rule)
     if last is None or today > last:
-        st.info("There are no upcoming classes before the exam cutoff.")
+        st.info("There are no upcoming classes before the exam cutoff.", icon=":material/info:")
         return
     earliest = max(today, semester.start_date)
     start = st.date_input(
@@ -339,7 +348,7 @@ def render_cancellations(state: BackupState | None, today: date) -> None:
         start + timedelta(days=min(6, (last - start).days)),
     )
     if not classes:
-        st.info("There are no scheduled classes in this week.")
+        st.info("There are no scheduled classes in this week.", icon=":material/info:")
         return
     subjects = {subject.id: subject.name for subject in timetable.subjects}
     times = {

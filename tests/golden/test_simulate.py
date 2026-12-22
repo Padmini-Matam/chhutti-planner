@@ -191,6 +191,39 @@ def test_first_recovery_date_without_leave(
     assert requirement.required_periods == 8
 
 
+@pytest.mark.parametrize(
+    ("attended", "status", "required"),
+    [
+        (90, "already passing", 0),
+        (74, "not before cutoff", 4),
+    ],
+)
+def test_recovery_after_cutoff_uses_opening_compliance(
+    semester: tuple[RulePack, tuple[Occurrence, ...]],
+    attended: int,
+    status: str,
+    required: int,
+) -> None:
+    rules, schedule = semester
+    snapshot = AttendanceSnapshot(
+        as_of=CUTOFF,
+        scope="aggregate",
+        quality="exact",
+        source="synthetic",
+        buckets=[AttendanceBucket(attended_periods=attended, counted_periods=100)],
+    )
+    evaluated_at = date(2027, 1, 1)
+    ledger = build_ledger(snapshot, (), schedule, rules, evaluated_at)
+    result = recovery_date(ledger, schedule, rules, evaluated_at, CUTOFF)
+
+    assert result.status == status
+    assert result.date is None
+    assert result.requirements_as_of == evaluated_at
+    assert result.requirements[0].required_periods == required
+    assert result.trace.inputs["ending_totals"] == {"aggregate": (attended, 100)}
+    assert not result.trace.inputs["attended_occurrences"].occurrences
+
+
 def test_attend_until_overlap_is_rejected(
     semester: tuple[RulePack, tuple[Occurrence, ...]],
 ) -> None:

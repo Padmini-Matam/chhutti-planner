@@ -1,6 +1,7 @@
 """Guide students through setup and manage personal backups in memory."""
 
 from datetime import UTC, date, datetime
+from html import escape
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -24,6 +25,7 @@ from chhutti.ui._session import (
     DATE_FORMAT,
     DATE_INPUT_FORMAT,
     clear_prepared_backup,
+    confirm_sample_replacement,
     empty_state,
     json_upload,
     save_state,
@@ -37,6 +39,7 @@ _STANLEY = "Stanley 2023–24"
 _EXAMPLE = "Per-subject example"
 _CUSTOM = "My college's rules"
 _ALL_SECTIONS = ("rules", "semester", "timetable", "snapshot", "cancellations", "backup")
+_SAMPLE_DATE = date(2026, 12, 11)
 
 
 def _save_rule(state: BackupState, rule: RulePack) -> None:
@@ -73,6 +76,7 @@ def _save_rule(state: BackupState, rule: RulePack) -> None:
         message,
         "snapshot",
         "cancellations",
+        reset_evaluation=changed_units,
     )
 
 
@@ -164,7 +168,11 @@ def _custom_form(saved: RulePack | None) -> RulePack | None:
 
 
 def _render_rules(state: BackupState | None, choices: dict[str, RulePack]) -> RulePack | None:
-    st.header("1. Rules")
+    title, badge = st.columns([3, 2], vertical_alignment="center")
+    with title:
+        st.header("1. Rules")
+    with badge:
+        st.markdown('<span class="ch-chip">Not yet confirmed</span>', unsafe_allow_html=True)
     active = state.rule_pack if state else st.session_state.get("custom_setup_rule")
     labels = [*choices, _CUSTOM]
     initial = next(
@@ -185,13 +193,13 @@ def _render_rules(state: BackupState | None, choices: dict[str, RulePack]) -> Ru
     else:
         rule = choices[selection]
 
-    st.subheader("Not yet confirmed")
     if rule is None:
         st.caption("Enter your college's rules to see which details need confirmation.")
     else:
         items = unverified_items(rule)
-        for item in items:
-            st.text(f"• {item}")
+        with st.expander("Rule details"):
+            for item in items:
+                st.markdown(f'<p class="ch-rule-detail">{escape(item)}</p>', unsafe_allow_html=True)
         if not items:
             st.caption("No unconfirmed items are listed for these rules.")
     if state and (
@@ -208,19 +216,22 @@ def _render_rules(state: BackupState | None, choices: dict[str, RulePack]) -> Ru
 def _render_semester(state: BackupState | None, rule: RulePack | None) -> None:
     st.header("2. Semester")
     if rule is None:
-        st.info("Enter your college's rules first.")
+        st.info("Enter your college's rules first.", icon=":material/info:")
         return
     semester = state.semester if state else None
     key = widget_key("semester", "dates")
     with st.form(key):
-        start = st.date_input(
-            "Start date", semester.start_date if semester else None, format=DATE_INPUT_FORMAT
-        )
-        start_error = st.empty()
-        end = st.date_input(
-            "End date", semester.end_date if semester else None, format=DATE_INPUT_FORMAT
-        )
-        end_error = st.empty()
+        first, second = st.columns(2)
+        with first:
+            start = st.date_input(
+                "Start date", semester.start_date if semester else None, format=DATE_INPUT_FORMAT
+            )
+            start_error = st.empty()
+        with second:
+            end = st.date_input(
+                "End date", semester.end_date if semester else None, format=DATE_INPUT_FORMAT
+            )
+            end_error = st.empty()
         cutoff = st.date_input(
             "Exam cutoff", semester.exam_cutoff_date if semester else None, format=DATE_INPUT_FORMAT
         )
@@ -271,7 +282,12 @@ def _render_semester(state: BackupState | None, rule: RulePack | None) -> None:
         return
     updated = Semester(
         id=semester.id if semester else uuid4().hex,
-        label=semester.label if semester else "My semester",
+        label=(
+            semester.label
+            if semester
+            and not (warning and st.session_state.get("sample_semester_id") == semester.id)
+            else "My semester"
+        ),
         start_date=start,
         end_date=end,
         exam_cutoff_date=cutoff,
@@ -315,6 +331,7 @@ def _render_semester(state: BackupState | None, rule: RulePack | None) -> None:
         "semester",
         "snapshot",
         "cancellations",
+        reset_evaluation=bool(warning),
     )
 
 
@@ -323,7 +340,7 @@ def _set_backup_downloaded() -> None:
     st.session_state.backup_downloaded_at = datetime.now(UTC)
 
 
-def _render_backup(state: BackupState | None, today: date) -> None:
+def _render_backup_body(state: BackupState | None, today: date) -> None:
     st.subheader("Backup")
     st.caption("Refreshing the page loses unsaved changes. Download a backup to keep your setup.")
     if state:
@@ -355,7 +372,12 @@ def _render_backup(state: BackupState | None, today: date) -> None:
             st.error(str(error))
         else:
             st.session_state.pop("custom_setup_rule", None)
-            save_state(restored, "Backup loaded.", *_ALL_SECTIONS)
+            save_state(restored, "Backup loaded.", *_ALL_SECTIONS, reset_evaluation=True)
+
+
+def _render_backup(state: BackupState | None, today: date) -> None:
+    with st.container(border=True, key="setup-card-backup"):
+        _render_backup_body(state, today)
 
 
 def local_today() -> date:
@@ -363,8 +385,27 @@ def local_today() -> date:
     return datetime.now(ZoneInfo("Asia/Kolkata")).date()
 
 
+def load_sample(rule_dir: Path, today: date) -> None:
+    """Load the existing synthetic Stanley example into the current session."""
+    rule = load_rule_pack(rule_dir / "stanley-ou-2023.yaml")
+    st.session_state.pop("custom_setup_rule", None)
+    st.session_state.pending_navigation = "Overview"
+    sample = stanley_sample(rule, _SAMPLE_DATE)
+    save_state(sample, "Loaded a made-up Stanley semester.", *_ALL_SECTIONS, sample=True)
+
+
 def render_setup(rule_dir: Path, today: date) -> None:
     """Render the complete setup and snapshot update flow."""
+    st.header("Setup")
+    st.caption("Set your rules, semester, timetable and attendance. Return here to update them.")
+    st.markdown(
+        '<div class="ch-stepper" aria-label="Setup steps">'
+        '<span class="ch-step active"><b class="ch-step-number">1</b>Rules</span>'
+        '<span class="ch-step"><b class="ch-step-number">2</b>Semester</span>'
+        '<span class="ch-step"><b class="ch-step-number">3</b>Timetable</span>'
+        '<span class="ch-step"><b class="ch-step-number">4</b>Starting attendance</span></div>',
+        unsafe_allow_html=True,
+    )
     clear_prepared_backup()
     choices = {
         _STANLEY: load_rule_pack(rule_dir / "stanley-ou-2023.yaml"),
@@ -374,29 +415,51 @@ def render_setup(rule_dir: Path, today: date) -> None:
     notice = st.session_state.pop("setup_notice", None)
     if notice:
         st.success(notice)
-    load_sample = state is None or st.checkbox(
-        "Replace my semester with sample data", key=widget_key("semester", "sample_reset")
-    )
-    if st.button("Try with sample data", disabled=not load_sample) and load_sample:
-        st.session_state.pop("custom_setup_rule", None)
-        save_state(
-            stanley_sample(choices[_STANLEY], today),
-            "Loaded a made-up Stanley semester.",
-            *_ALL_SECTIONS,
-        )
-    if st.button("Made-up per-subject college", disabled=not load_sample) and load_sample:
-        st.session_state.pop("custom_setup_rule", None)
-        save_state(
-            per_subject_sample(choices[_EXAMPLE], today),
-            "Loaded the made-up per-subject college.",
-            *_ALL_SECTIONS,
-        )
+    with st.container(key="sample-actions"):
+        st.caption("Try a sample")
+        sample_allowed = confirm_sample_replacement("setup")
+        first, second = st.columns(2)
+        with first:
+            if (
+                st.button(
+                    "Try with sample data",
+                    disabled=not sample_allowed,
+                    icon=":material/science:",
+                    width="content",
+                )
+                and sample_allowed
+            ):
+                load_sample(rule_dir, today)
+        with second:
+            if (
+                st.button(
+                    "Made-up per-subject college",
+                    disabled=not sample_allowed,
+                    icon=":material/school:",
+                    width="content",
+                )
+                and sample_allowed
+            ):
+                st.session_state.pop("custom_setup_rule", None)
+                st.session_state.pending_navigation = "Overview"
+                sample = per_subject_sample(choices[_EXAMPLE], _SAMPLE_DATE)
+                save_state(
+                    sample,
+                    "Loaded the made-up per-subject college.",
+                    *_ALL_SECTIONS,
+                    sample=True,
+                )
     if state:
         st.text(state.semester.label)
 
-    rule = _render_rules(state, choices)
-    _render_semester(state, rule)
-    render_timetable(state, rule)
-    render_snapshot(state, today)
-    render_cancellations(state, today)
+    with st.container(border=True, key="setup-card-rules"):
+        rule = _render_rules(state, choices)
+    with st.container(border=True, key="setup-card-semester"):
+        _render_semester(state, rule)
+    with st.container(border=True, key="setup-card-timetable"):
+        render_timetable(state, rule)
+    with st.container(border=True, key="setup-card-snapshot"):
+        render_snapshot(state, today)
+    with st.container(border=True, key="setup-card-cancellations"):
+        render_cancellations(state, today)
     _render_backup(state, today)

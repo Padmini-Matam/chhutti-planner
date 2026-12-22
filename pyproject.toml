@@ -15,6 +15,9 @@ dev = ["pytest", "hypothesis", "ruff"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"chhutti.ui" = ["fonts/*.woff2", "fonts/*-OFL.txt"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-p no:cacheprovider"

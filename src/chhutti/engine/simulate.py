@@ -272,38 +272,37 @@ def _recover(
     if not buckets or any(a is None or t is None for a, t in totals.values()):
         status = "unknown"
         reason = "Opening attendance is missing for an enforced bucket."
+    elif all_pass():
+        status = "already passing"
+        reason = "Every normal threshold is met on the starting date."
     elif start.evaluated_at <= through:
-        if all_pass():
-            status = "already passing"
-            reason = "Every normal threshold is met on the starting date."
+        for day, occurrences in groupby(upcoming, key=lambda item: item.date):
+            for item in occurrences:
+                key = buckets[0].bucket_id if rules.scope == "aggregate" else item.subject_id
+                a, t = totals[key]
+                assert a is not None and t is not None
+                totals[key] = (a + item.weight, t + item.weight)
+                walked.append(item)
+            if all_pass():
+                passing_date = day
+                status = "found"
+                reason = "First scheduled date when every normal threshold is met."
+                break
         else:
-            for day, occurrences in groupby(upcoming, key=lambda item: item.date):
-                for item in occurrences:
-                    key = buckets[0].bucket_id if rules.scope == "aggregate" else item.subject_id
-                    a, t = totals[key]
-                    assert a is not None and t is not None
-                    totals[key] = (a + item.weight, t + item.weight)
-                    walked.append(item)
-                if all_pass():
-                    passing_date = day
-                    status = "found"
-                    reason = "First scheduled date when every normal threshold is met."
-                    break
-            else:
-                basis = through
-                if any(
-                    thresholds[key] == 100
-                    and a is not None
-                    and t is not None
-                    and a < t
-                    and not passes_threshold(a, t, thresholds[key], rules)
-                    for key, (a, t) in totals.items()
-                ):
-                    status = "impossible"
-                    reason = (
-                        "Even attending every remaining class cannot meet the 100% threshold "
-                        "under the eligibility rounding rule by the end date."
-                    )
+            basis = through
+            if any(
+                thresholds[key] == 100
+                and a is not None
+                and t is not None
+                and a < t
+                and not passes_threshold(a, t, thresholds[key], rules)
+                for key, (a, t) in totals.items()
+            ):
+                status = "impossible"
+                reason = (
+                    "Even attending every remaining class cannot meet the 100% threshold "
+                    "under the eligibility rounding rule by the end date."
+                )
     if _WORST_CASE in assumptions:
         reason += f" {_WORST_CASE}"
     requirements_totals = initial if basis == start.evaluated_at else totals
