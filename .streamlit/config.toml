@@ -1,5 +1,4 @@
 [server]
-enableStaticServing = true
 maxUploadSize = 1
 showEmailPrompt = false
 

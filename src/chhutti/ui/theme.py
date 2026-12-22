@@ -1,14 +1,14 @@
 """Bundled typography and shared presentation tokens."""
 
 from base64 import b64encode
-from pathlib import Path
+from importlib.resources import files
 
 import streamlit as st
 
 
 def _font_face(family: str, filename: str, weights: str) -> str:
-    path = Path(__file__).resolve().parents[3] / "static" / "fonts" / filename
-    data = b64encode(path.read_bytes()).decode("ascii")
+    resource = files("chhutti.ui").joinpath("fonts", filename)
+    data = b64encode(resource.read_bytes()).decode("ascii")
     return (
         f"@font-face {{font-family:{family};src:url(data:font/woff2;base64,{data}) "
         f"format('woff2');font-weight:{weights};}}"
