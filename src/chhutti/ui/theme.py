@@ -243,6 +243,7 @@ def apply_theme() -> None:
         .st-key-welcome-actions [data-testid="stBaseButton-secondary"]
           {color:#005C55!important;border-color:#BDC9C6!important;}
         .ch-status {border-radius:20px;box-shadow:0 1px 2px #0000000d;gap:12px;flex-wrap:wrap;}
+        .ch-status > div:first-child {flex:1 1 0;min-width:0;}
         .ch-status.warning {border-color:rgba(180,83,9,.4);}
         .ch-status .ch-badge {padding:4px 12px;}
         .ch-status .ch-badge svg {width:12px;height:12px;vertical-align:-1px;margin-right:4px;}
@@ -289,6 +290,8 @@ def apply_theme() -> None:
           padding:0!important;}
         .st-key-setup-card-semester [data-testid="stForm"]
           {border:0!important;padding:0!important;border-radius:0!important;}
+        .st-key-setup-card-rules [data-testid="stHorizontalBlock"] {flex-wrap:nowrap;}
+        .st-key-setup-card-rules [data-testid="stColumn"] {min-width:0!important;}
         .ch-stepper {display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:8px;
           background:#FFF;color:#3E4947;border:1px solid rgba(189,201,198,.4);
           border-radius:20px;box-shadow:0 1px 2px #0000000d;}
@@ -318,6 +321,15 @@ def apply_theme() -> None:
         .st-key-verdict-card-warning [data-testid="stAlertContainer"],
         .st-key-verdict-card-error [data-testid="stAlertContainer"]
           {background:transparent!important;}
+        .st-key-rule-note {background:rgba(254,243,199,.6);border-radius:16px;
+          padding:12px 16px;}
+        .st-key-rule-note [data-testid="stAlert"],
+        .st-key-rule-note [data-testid="stAlertContainer"]
+          {background:transparent!important;border:0!important;padding:0!important;}
+        .st-key-rule-note [data-testid="stAlert"] p
+          {font:600 12px/16px Instrument,sans-serif!important;color:#78350F!important;}
+        .st-key-rule-note [data-testid="stExpander"] details
+          {background:transparent!important;border:0!important;}
         .st-key-journey .ch-tile {background:#FFF;padding:12px;min-height:0;
           border-radius:16px;box-shadow:0 1px 2px #0000000d;}
         .st-key-journey .ch-tile strong {font:600 18px/24px Wix,sans-serif;}

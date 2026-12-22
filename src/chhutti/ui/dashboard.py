@@ -529,10 +529,11 @@ def render_rule_note(rules: RulePack) -> None:
     """Keep policy uncertainties visible even when a calculation is unavailable."""
     items = unverified_items(rules)
     if items:
-        st.warning("Rules need confirmation")
-        with st.expander("Rule details"):
-            for item in items:
-                st.write(f"- {item}")
+        with st.container(key="rule-note"):
+            st.warning("Rules need confirmation", icon=":material/info:")
+            with st.expander("Rule details"):
+                for item in items:
+                    st.write(f"- {item}")
 
 
 def _save_recent_classes(

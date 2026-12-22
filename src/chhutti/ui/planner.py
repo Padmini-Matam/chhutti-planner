@@ -194,7 +194,10 @@ def _cutoff_verdict(state: BackupState, result: SimulationResult) -> None:
     elif any(bucket.quality == "estimate" for bucket in buckets):
         st.warning("The forecast is an estimate based on the stated worst-case assumptions.")
     else:
-        st.success("✅ You can take this leave, if you attend every class after it")
+        st.success(
+            "You can take this leave, if you attend every class after it",
+            icon=":material/check_circle:",
+        )
     st.write(
         "This projection checks the attendance threshold. "
         "Only your college confirms exam eligibility."
