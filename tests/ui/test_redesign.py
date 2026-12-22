@@ -80,6 +80,7 @@ def test_overview_display_states(
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20)
     app.session_state["setup_state"] = state
     app.session_state["navigation"] = "Overview"
+    app.session_state["route"] = "Overview"
     app.run()
     assert not app.exception
     assert any(display in unescape(item.value) for item in app.markdown)
@@ -99,6 +100,7 @@ def test_subject_name_is_escaped(monkeypatch: pytest.MonkeyPatch) -> None:
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20)
     app.session_state["setup_state"] = state
     app.session_state["navigation"] = "Overview"
+    app.session_state["route"] = "Overview"
     app.run()
     assert not app.exception
     cards = [item.value for item in app.markdown if '<section class="ch-card"' in item.value]
@@ -121,6 +123,7 @@ def test_missing_post_leave_and_recovery_are_not_replaced(monkeypatch: pytest.Mo
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20)
     app.session_state["setup_state"] = state
     app.session_state["navigation"] = "Plan leave"
+    app.session_state["route"] = "Plan leave"
     app.run()
     next(item for item in app.date_input if item.label == "Leave start").set_value(
         date(2026, 12, 21)
@@ -134,3 +137,35 @@ def test_missing_post_leave_and_recovery_are_not_replaced(monkeypatch: pytest.Mo
     assert "Attendance ·" not in post
     assert any("Recovery unavailable" in item.value for item in app.markdown)
     assert any("Exam cutoff" in item and "Attendance ·" in item for item in cards)
+
+
+@pytest.mark.parametrize("page", ["Overview", "Plan leave"])
+def test_fresh_session_and_empty_page_actions(page: str) -> None:
+    """A fresh session starts at Welcome and empty pages offer working routes."""
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20).run()
+    assert not app.exception
+    assert app.session_state["route"] == "Welcome"
+    assert any("Can I take leave without falling short?" in item.value for item in app.markdown)
+    assert not any(item.label == "Check a different date" for item in app.expander)
+    app.radio(key="navigation").set_value(page).run()
+    assert not app.exception
+    assert {"Set up my semester", "Try a sample"} <= {item.label for item in app.button}
+    assert not any(item.label == "Check a different date" for item in app.expander)
+    next(item for item in app.button if item.label == "Set up my semester").click().run()
+    assert app.session_state["route"] == "Setup"
+    assert "1. Rules" in [item.value for item in app.header]
+
+
+def test_empty_page_loads_sample_into_overview(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The empty-state sample button uses the existing synthetic sample flow."""
+    monkeypatch.setattr(setup, "local_today", lambda: TODAY)
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20).run()
+    app.radio(key="navigation").set_value("Overview").run()
+    next(item for item in app.button if item.label == "Try a sample").click().run()
+    assert not app.exception
+    assert app.session_state["route"] == "Overview"
+    assert app.session_state["setup_state"].semester.id == "sample-stanley"
+    assert any(item.label == "Check a different date" for item in app.expander)
+    other = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20).run()
+    assert other.session_state["route"] == "Welcome"
+    assert "setup_state" not in other.session_state

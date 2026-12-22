@@ -13,8 +13,9 @@ hideWelcomeMessage = true
 [theme]
 base = "light"
 primaryColor = "#005C55"
-
-# Keep warning text at the body colour.
-[theme.light]
-textColor = "#2f2d2b"
-yellowTextColor = "#2f2d2b"
+backgroundColor = "#F7FAF8"
+secondaryBackgroundColor = "#EBEFED"
+textColor = "#181C1C"
+font = "Instrument, sans-serif"
+headingFont = "Wix, sans-serif"
+codeFont = "SourceCode, monospace"

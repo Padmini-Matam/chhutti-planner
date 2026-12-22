@@ -7,9 +7,15 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from chhutti.engine.models import AttendanceBucket, AttendanceSnapshot, LeavePlan, PeriodRange
+from chhutti.ui import setup
 
 _APP = Path(__file__).resolve().parents[2] / "app.py"
 _TODAY = date(2026, 12, 11)
+
+
+@pytest.fixture(autouse=True)
+def fixed_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(setup, "local_today", lambda: _TODAY)
 
 
 def _click(app: AppTest, label: str) -> AppTest:
@@ -24,12 +30,13 @@ def _date(app: AppTest, label: str, value: date) -> None:
 
 def _sample(label: str = "Try with sample data") -> AppTest:
     app = AppTest.from_file(str(_APP), default_timeout=20).run()
+    app.radio(key="navigation").set_value("Setup").run()
+    _click(app, label)
     next(
         widget for widget in app.checkbox if widget.label == "Use a different as-of date"
     ).check().run()
     _date(app, "As of", _TODAY)
-    app.radio(key="navigation").set_value("Setup").run()
-    return _click(app, label)
+    return app.run()
 
 
 def test_dashboard_shows_the_verdict_action_and_readable_calculation() -> None:

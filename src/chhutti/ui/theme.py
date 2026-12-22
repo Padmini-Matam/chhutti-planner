@@ -37,6 +37,47 @@ def apply_theme() -> None:
         [data-testid="stCaptionContainer"] {opacity:1 !important;}
         [data-testid="stCaptionContainer"] p {color:var(--muted) !important;}
         .stApp {background:var(--background);color:var(--on-surface);}
+        [data-testid="stAppViewContainer"], [data-testid="stHeader"],
+        [data-testid="stToolbar"] {background:var(--background) !important;
+          color:var(--on-surface) !important;}
+        [data-testid="stHeader"] button {background:var(--background) !important;
+          color:var(--on-surface) !important;}
+        [data-testid="stHeader"] svg {fill:currentColor;}
+        [data-testid="stWidgetLabel"], [data-testid="stWidgetLabel"] p,
+        [data-testid="stRadio"] label, [data-testid="stCheckbox"] label,
+        [data-testid="stRadio"] label p, [data-testid="stCheckbox"] label p
+          {color:var(--on-surface) !important;}
+        [data-testid="stRadioOption"] > div > div:first-child
+          {background:var(--surface) !important;border:2px solid var(--border) !important;}
+        [data-testid="stRadioOption"]:has(input:checked) > div > div:first-child
+          {background:var(--primary) !important;border-color:var(--primary) !important;}
+        [data-testid="stRadioOption"]:has(input:checked) > div > div:first-child > div
+          {background:#FFFFFF !important;}
+        [data-testid="stExpander"] details {background:var(--surface) !important;
+          color:var(--on-surface) !important;border:1px solid var(--border) !important;
+          border-radius:8px;}
+        [data-testid="stExpander"] summary, [data-testid="stExpander"] summary p,
+        [data-testid="stExpander"] summary span {color:var(--on-surface) !important;}
+        [data-testid="stAlert"] {background:var(--surface) !important;
+          color:var(--on-surface) !important;border:1px solid var(--border);}
+        [data-testid="stAlert"] p {color:var(--on-surface) !important;}
+        .stApp input:not([type="radio"]):not([type="checkbox"]), .stApp textarea,
+        [data-baseweb="select"] > div, [data-baseweb="input"] > div,
+        [data-testid="stFileUploaderDropzone"] {background:var(--surface) !important;
+          color:var(--on-surface) !important;border-color:var(--border) !important;}
+        [data-baseweb="select"] span, [data-testid="stFileUploaderDropzone"] span,
+        [data-testid="stFileUploaderDropzone"] small {color:var(--on-surface) !important;}
+        [data-baseweb="popover"], [role="listbox"], [role="dialog"]
+          {background:var(--surface) !important;color:var(--on-surface) !important;}
+        [role="option"], [data-baseweb="calendar"] {background:var(--surface) !important;
+          color:var(--on-surface) !important;}
+        [data-testid^="stBaseButton-"] {background:var(--surface) !important;
+          color:var(--on-surface) !important;border:1px solid var(--border) !important;}
+        [data-testid="stBaseButton-primary"] {background:var(--primary) !important;
+          color:#FFFFFF !important;border-color:var(--primary) !important;}
+        [data-testid^="stBaseButton-"]:focus-visible, .stApp input:focus-visible,
+        .stApp textarea:focus-visible, [data-testid="stExpander"] summary:focus-visible
+          {outline:3px solid var(--primary) !important;outline-offset:2px;}
         .block-container {max-width:800px;padding-left:16px;padding-right:16px;}
         .ch-card {background:var(--surface);color:var(--on-surface);border:1px solid var(--border);
           border-radius:16px;padding:20px;margin:12px 0;}

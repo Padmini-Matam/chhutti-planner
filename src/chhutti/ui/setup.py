@@ -368,6 +368,14 @@ def local_today() -> date:
     return datetime.now(ZoneInfo("Asia/Kolkata")).date()
 
 
+def load_sample(rule_dir: Path, today: date) -> None:
+    """Load the existing synthetic Stanley example into the current session."""
+    rule = load_rule_pack(rule_dir / "stanley-ou-2023.yaml")
+    st.session_state.pop("custom_setup_rule", None)
+    st.session_state.pending_navigation = "Overview"
+    save_state(stanley_sample(rule, today), "Loaded a made-up Stanley semester.", *_ALL_SECTIONS)
+
+
 def render_setup(rule_dir: Path, today: date) -> None:
     """Render the complete setup and snapshot update flow."""
     st.header("Setup")
@@ -381,23 +389,19 @@ def render_setup(rule_dir: Path, today: date) -> None:
     notice = st.session_state.pop("setup_notice", None)
     if notice:
         st.success(notice)
-    load_sample = state is None or st.checkbox(
+    sample_allowed = state is None or st.checkbox(
         "Replace my semester with sample data", key=widget_key("semester", "sample_reset")
     )
     if (
-        st.button("Try with sample data", disabled=not load_sample, icon=":material/science:")
-        and load_sample
+        st.button("Try with sample data", disabled=not sample_allowed, icon=":material/science:")
+        and sample_allowed
     ):
-        st.session_state.pop("custom_setup_rule", None)
-        st.session_state.pending_navigation = "Overview"
-        save_state(
-            stanley_sample(choices[_STANLEY], today),
-            "Loaded a made-up Stanley semester.",
-            *_ALL_SECTIONS,
-        )
+        load_sample(rule_dir, today)
     if (
-        st.button("Made-up per-subject college", disabled=not load_sample, icon=":material/school:")
-        and load_sample
+        st.button(
+            "Made-up per-subject college", disabled=not sample_allowed, icon=":material/school:"
+        )
+        and sample_allowed
     ):
         st.session_state.pop("custom_setup_rule", None)
         st.session_state.pending_navigation = "Overview"
