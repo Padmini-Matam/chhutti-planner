@@ -74,7 +74,7 @@ def test_failing_lab_is_named_in_a_red_alert_and_listed_first() -> None:
     app = _sample("Made-up per-subject college")
     assert not app.exception
     assert app.error[0].value == "Programming Lab is at 60%, below 75%."
-    cards = [item.value for item in app.markdown if 'class="ch-card ch-subject"' in item.value]
+    cards = [item.value for item in app.markdown if 'class="ch-card ch-subject ' in item.value]
     assert "Programming Lab" in cards[0]
     assert "Attendance · 60%" in cards[0]
     assert "Short by about 2 classes; attend your next 6 Programming Lab classes to recover." in [
@@ -143,7 +143,7 @@ def test_attend_until_absences_are_shown_separately() -> None:
 def test_approved_od_forecast_excludes_periods_and_surfaces_the_unconfirmed_cap() -> None:
     app = _sample()
     app.radio(key="navigation").set_value("Plan leave").run()
-    next(widget for widget in app.selectbox if widget.label == "Leave type").select("OD").run()
+    next(widget for widget in app.radio if widget.label == "Leave type").set_value("OD").run()
     next(widget for widget in app.checkbox if widget.label == "Approved").check()
     _date(app, "Leave start", date(2026, 12, 21))
     _date(app, "Leave end", date(2026, 12, 25))
@@ -161,7 +161,7 @@ def test_approved_od_forecast_excludes_periods_and_surfaces_the_unconfirmed_cap(
 def test_unsupported_od_shows_the_rule_warning_in_the_planner() -> None:
     app = _sample("Made-up per-subject college")
     app.radio(key="navigation").set_value("Plan leave").run()
-    next(widget for widget in app.selectbox if widget.label == "Leave type").select("OD").run()
+    next(widget for widget in app.radio if widget.label == "Leave type").set_value("OD").run()
     assert "OD is not recognised by this rule pack." in [item.value for item in app.warning]
     _date(app, "Leave start", date(2026, 12, 21))
     _date(app, "Leave end", date(2026, 12, 25))
@@ -270,7 +270,7 @@ def test_marking_one_class_missed_leaves_the_other_class_unresolved() -> None:
 def test_medical_certificate_checkbox_does_not_imply_condonation_approval() -> None:
     app = _sample()
     app.radio(key="navigation").set_value("Plan leave").run()
-    next(widget for widget in app.selectbox if widget.label == "Leave type").select("Medical").run()
+    next(widget for widget in app.radio if widget.label == "Leave type").set_value("Medical").run()
     next(
         widget
         for widget in app.checkbox

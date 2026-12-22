@@ -12,18 +12,33 @@ _CALENDAR = """<svg viewBox="0 0 24 24" aria-hidden="true" fill="none"
  stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
  <rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/>
  <path d="m9 15 2 2 4-4"/></svg>"""
+_STATUS_ICON = (
+    '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">'
+    '<circle cx="12" cy="12" r="10"/><path d="M12 7v6m0 4h.01" '
+    'stroke="white" stroke-width="2" stroke-linecap="round"/></svg>'
+)
+_SCHOOL_ICON = (
+    '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" '
+    'stroke-width="2"><path d="m2 9 10-5 10 5-10 5L2 9Zm4 3v5c3 3 9 3 12 0v-5"/></svg>'
+)
 
 
 def header(label: str | None, cutoff: date | None) -> None:
-    """Render the brand and, when available, the student's rule and cutoff inputs."""
-    chip = ""
-    if label and cutoff:
-        chip = f'<span class="ch-header-chip">{escape(label)} · Cutoff {cutoff:%d %b %Y}</span>'
+    """Render the brand."""
     st.markdown(
         f'<div class="ch-header"><div class="ch-brand"><span class="ch-logo">{_CALENDAR}'
-        f"</span><strong>Chhutti</strong></div>{chip}</div>",
+        "</span><strong>Chhutti</strong></div></div>",
         unsafe_allow_html=True,
     )
+
+
+def header_chip(label: str | None, cutoff: date | None) -> None:
+    """Render the current rule and cutoff when available."""
+    if label and cutoff:
+        st.markdown(
+            f'<span class="ch-header-chip">{escape(label)} · Cutoff {cutoff:%d %b %Y}</span>',
+            unsafe_allow_html=True,
+        )
 
 
 def privacy_footer() -> None:
@@ -67,8 +82,15 @@ def status_card(
     ring = gauge(bucket) if bucket is not None else ""
     st.markdown(
         f'<section class="ch-card ch-status {escape(tone, quote=True)}"><div>'
-        f'<span class="ch-badge {escape(tone, quote=True)}">{escape(badge)}</span>'
-        f"<h2>{escape(headline)}</h2><p>{escape(detail)}</p></div>{ring}</section>",
+        f'<span class="ch-badge {escape(tone, quote=True)}">{_STATUS_ICON}{escape(badge)}</span>'
+        f"<h2>{escape(headline)}</h2><p>{escape(detail)}</p></div>{ring}"
+        + (
+            f'<div class="ch-status-scope">{_SCHOOL_ICON}'
+            "Your college counts all subjects together.</div>"
+            if bucket is not None
+            else ""
+        )
+        + "</section>",
         unsafe_allow_html=True,
     )
 
@@ -92,9 +114,10 @@ def subject_card(name: str, bucket: BucketResult, attendance: str) -> None:
             f'minimum {threshold}%"><span style="width:{value}%"></span>'
             f'<i style="left:{threshold}%"></i></div>'
         )
+    tone = "error" if bucket.threshold_met is False else "success" if bucket.threshold_met else ""
     st.markdown(
-        f'<section class="ch-card ch-subject"><strong>{escape(name)}</strong>'
-        f"<p>{escape(attendance)}</p>{bar}"
+        f'<section class="ch-card ch-subject {tone}"><div class="ch-subject-head">'
+        f"<strong>{escape(name)}</strong><span>{escape(attendance)}</span></div>{bar}"
         f"<small>Normal threshold · {_pct(bucket.threshold_pct)}%</small></section>",
         unsafe_allow_html=True,
     )

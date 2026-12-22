@@ -40,9 +40,15 @@ _LEAVE_TYPES: dict[str, Literal["personal", "medical", "od"]] = {
 
 def _read_plan(state: BackupState, evaluation_date: date) -> LeavePlan | None:
     key = f"planner_{state.semester.id}"
-    start = st.date_input("Leave start", value=None, format=DATE_INPUT_FORMAT, key=f"{key}_start")
-    end = st.date_input("Leave end", value=None, format=DATE_INPUT_FORMAT, key=f"{key}_end")
-    selection = st.selectbox("Leave type", list(_LEAVE_TYPES), key=f"{key}_type")
+    first, second = st.columns(2)
+    with first:
+        start = st.date_input(
+            "Leave start", value=None, format=DATE_INPUT_FORMAT, key=f"{key}_start"
+        )
+    with second:
+        end = st.date_input("Leave end", value=None, format=DATE_INPUT_FORMAT, key=f"{key}_end")
+    with st.container(key="leave-type"):
+        selection = st.radio("Leave type", list(_LEAVE_TYPES), horizontal=True, key=f"{key}_type")
     approved = False
     certificate = False
     if selection == "OD":
@@ -323,8 +329,8 @@ def render_planner(
     state: BackupState, ledger: LedgerResult, schedule: Sequence[Occurrence]
 ) -> None:
     """Preview leave without applying the scenario to attendance records."""
-    st.header("Leave planner")
     with st.container(border=True, key="planner-form"):
+        st.header("Leave planner")
         plan = _read_plan(state, ledger.evaluated_at)
     if plan:
         result = simulate_leave(

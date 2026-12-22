@@ -603,7 +603,6 @@ def render_dashboard(
         state.semester.exam_cutoff_date,
         subjects=state.timetable.subjects,
     )
-    st.header("Overview")
     st.caption(f"{state.semester.label} · As of {result.evaluated_at:{DATE_FORMAT}}")
     if result.overall_status == "unknown" or any(
         bucket.quality == "unknown" or bucket.threshold_met is None for bucket in ordered
@@ -674,30 +673,33 @@ def render_dashboard(
             first, second, third = st.columns(3)
             with first:
                 metric_tile("Attendance", attendance_value)
+                show_math(
+                    "attendance tile", focus.traces, subjects=subjects, bucket=focus, rules=rules
+                )
             with second:
                 metric_tile(
                     "Classes you can miss",
                     number(result.next_class_skip_count),
                     "Worst case estimate" if focus.quality == "estimate" else "",
                 )
+                show_math("classes you can miss", result.traces, subjects=subjects, rules=rules)
             with third:
                 metric_tile(
                     "Recovery date",
                     recovery_value,
                     "Worst case estimate" if focus.quality == "estimate" else "",
                 )
-        show_math("attendance tile", focus.traces, subjects=subjects, bucket=focus, rules=rules)
-        show_math("classes you can miss", result.traces, subjects=subjects, rules=rules)
-        show_math(
-            "recovery date tile",
-            [recovery.trace, *(item.trace for item in recovery.requirements)],
-            subjects=subjects,
-            rules=rules,
-        )
+                show_math(
+                    "recovery date tile",
+                    [recovery.trace, *(item.trace for item in recovery.requirements)],
+                    subjects=subjects,
+                    rules=rules,
+                )
     elif headline == "You can't miss the next class":
         show_math("next scheduled class", result.traces, subjects=subjects, rules=rules)
     render_rule_note(rules)
-    for bucket in ordered:
+
+    def render_bucket(bucket: BucketResult) -> None:
         name = names[bucket.bucket_id]
         subject = name if rules.scope == "per_subject" else None
         if subject is not None:
@@ -717,6 +719,25 @@ def render_dashboard(
                 f"{bucket.provisional_next_class_skip_count} scheduled classes."
             )
         show_math(name, bucket.traces, subjects=subjects, bucket=bucket, rules=rules)
+
+    if rules.scope == "per_subject":
+        st.subheader("Subjects")
+        items = iter(ordered)
+        for first_bucket in items:
+            first_column, second_column = st.columns(2)
+            with first_column:
+                tone = "error" if first_bucket.threshold_met is False else "normal"
+                with st.container(border=True, key=f"subject-{tone}-{first_bucket.bucket_id}"):
+                    render_bucket(first_bucket)
+            second_bucket = next(items, None)
+            if second_bucket is not None:
+                with second_column:
+                    tone = "error" if second_bucket.threshold_met is False else "normal"
+                    with st.container(border=True, key=f"subject-{tone}-{second_bucket.bucket_id}"):
+                        render_bucket(second_bucket)
+    else:
+        for bucket in ordered:
+            render_bucket(bucket)
 
     st.subheader("Recovery")
     if recovery.date is not None:

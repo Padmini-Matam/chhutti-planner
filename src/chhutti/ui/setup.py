@@ -165,7 +165,11 @@ def _custom_form(saved: RulePack | None) -> RulePack | None:
 
 
 def _render_rules(state: BackupState | None, choices: dict[str, RulePack]) -> RulePack | None:
-    st.header("1. Rules")
+    title, badge = st.columns([3, 2], vertical_alignment="center")
+    with title:
+        st.header("1. Rules")
+    with badge:
+        st.markdown('<span class="ch-chip">Not yet confirmed</span>', unsafe_allow_html=True)
     active = state.rule_pack if state else st.session_state.get("custom_setup_rule")
     labels = [*choices, _CUSTOM]
     initial = next(
@@ -186,7 +190,6 @@ def _render_rules(state: BackupState | None, choices: dict[str, RulePack]) -> Ru
     else:
         rule = choices[selection]
 
-    st.markdown('<span class="ch-chip">Not yet confirmed</span>', unsafe_allow_html=True)
     if rule is None:
         st.caption("Enter your college's rules to see which details need confirmation.")
     else:
@@ -215,14 +218,17 @@ def _render_semester(state: BackupState | None, rule: RulePack | None) -> None:
     semester = state.semester if state else None
     key = widget_key("semester", "dates")
     with st.form(key):
-        start = st.date_input(
-            "Start date", semester.start_date if semester else None, format=DATE_INPUT_FORMAT
-        )
-        start_error = st.empty()
-        end = st.date_input(
-            "End date", semester.end_date if semester else None, format=DATE_INPUT_FORMAT
-        )
-        end_error = st.empty()
+        first, second = st.columns(2)
+        with first:
+            start = st.date_input(
+                "Start date", semester.start_date if semester else None, format=DATE_INPUT_FORMAT
+            )
+            start_error = st.empty()
+        with second:
+            end = st.date_input(
+                "End date", semester.end_date if semester else None, format=DATE_INPUT_FORMAT
+            )
+            end_error = st.empty()
         cutoff = st.date_input(
             "Exam cutoff", semester.exam_cutoff_date if semester else None, format=DATE_INPUT_FORMAT
         )
@@ -384,8 +390,10 @@ def render_setup(rule_dir: Path, today: date) -> None:
     st.caption("Set your rules, semester, timetable and attendance. Return here to update them.")
     st.markdown(
         '<div class="ch-stepper" aria-label="Setup steps">'
-        "<span>1<br>Rules</span><span>2<br>Semester</span>"
-        "<span>3<br>Timetable</span><span>4<br>Starting attendance</span></div>",
+        '<span class="ch-step active"><b class="ch-step-number">1</b>Rules</span>'
+        '<span class="ch-step"><b class="ch-step-number">2</b>Semester</span>'
+        '<span class="ch-step"><b class="ch-step-number">3</b>Timetable</span>'
+        '<span class="ch-step"><b class="ch-step-number">4</b>Starting attendance</span></div>',
         unsafe_allow_html=True,
     )
     clear_prepared_backup()
@@ -397,11 +405,11 @@ def render_setup(rule_dir: Path, today: date) -> None:
     notice = st.session_state.pop("setup_notice", None)
     if notice:
         st.success(notice)
-    sample_allowed = state is None or st.checkbox(
-        "Replace my semester with sample data", key=widget_key("semester", "sample_reset")
-    )
     with st.container(key="sample-actions"):
         st.caption("Try a sample")
+        sample_allowed = state is None or st.checkbox(
+            "Replace my semester with sample data", key=widget_key("semester", "sample_reset")
+        )
         first, second = st.columns(2)
         with first:
             if (
@@ -409,7 +417,7 @@ def render_setup(rule_dir: Path, today: date) -> None:
                     "Try with sample data",
                     disabled=not sample_allowed,
                     icon=":material/science:",
-                    width="stretch",
+                    width="content",
                 )
                 and sample_allowed
             ):
@@ -420,7 +428,7 @@ def render_setup(rule_dir: Path, today: date) -> None:
                     "Made-up per-subject college",
                     disabled=not sample_allowed,
                     icon=":material/school:",
-                    width="stretch",
+                    width="content",
                 )
                 and sample_allowed
             ):

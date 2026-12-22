@@ -6,7 +6,7 @@ import streamlit as st
 
 from chhutti.engine.calculate import calculate_dashboard
 from chhutti.ui._session import DATE_FORMAT, DATE_INPUT_FORMAT
-from chhutti.ui.components import card, header, privacy_footer
+from chhutti.ui.components import card, header, header_chip, privacy_footer
 from chhutti.ui.dashboard import attendance_inputs, render_dashboard, render_rule_note
 from chhutti.ui.planner import render_planner
 from chhutti.ui.setup import load_sample, local_today, render_setup
@@ -22,22 +22,30 @@ def _select_page() -> None:
 st.set_page_config(page_title="Chhutti")
 apply_theme()
 state = st.session_state.get("setup_state")
-header(state.rule_pack.label if state else None, state.semester.exam_cutoff_date if state else None)
 if "route" not in st.session_state:
     st.session_state.route = "Welcome"
 if pending := st.session_state.pop("pending_navigation", None):
     st.session_state.navigation = pending
     st.session_state.route = pending
-with st.container(key="ch-nav"):
-    st.radio(
-        "Navigation",
-        ("Overview", "Plan leave", "Setup"),
-        index=None,
-        horizontal=True,
-        key="navigation",
-        on_change=_select_page,
-        label_visibility="collapsed",
-    )
+with st.container(key="shared-header"):
+    brand, navigation, chip = st.columns([1, 2, 2], vertical_alignment="center")
+    with brand:
+        header(None, None)
+    with navigation, st.container(key="ch-nav"):
+        st.radio(
+            "Navigation",
+            ("Overview", "Plan leave", "Setup"),
+            index=None,
+            horizontal=True,
+            key="navigation",
+            on_change=_select_page,
+            label_visibility="collapsed",
+        )
+    with chip:
+        header_chip(
+            state.rule_pack.label if state else None,
+            state.semester.exam_cutoff_date if state else None,
+        )
 page = st.session_state.route
 planner_keys = {
     key: value
@@ -54,13 +62,17 @@ today = local_today()
 state = st.session_state.get("setup_state")
 ready = state is not None and bool(state.timetable.subjects)
 rule_dir = Path(__file__).resolve().parent / "rule_packs"
+if ready and page == "Overview":
+    st.header("Overview")
 if ready:
-    with st.expander("Check a different date"):
-        if st.checkbox("Use a different as-of date"):
-            today = st.date_input("As of", today, format=DATE_INPUT_FORMAT) or today
+    with st.container(key="date-control"):
+        with st.expander("Check a different date"):
+            if st.checkbox("Use a different as-of date"):
+                today = st.date_input("As of", today, format=DATE_INPUT_FORMAT) or today
 
 if page == "Welcome":
-    render_welcome(rule_dir, today)
+    with st.container(key="welcome-body"):
+        render_welcome(rule_dir, today)
 elif page == "Setup":
     render_setup(rule_dir, today)
 elif not ready:
