@@ -25,6 +25,7 @@ from chhutti.ui._session import (
     DATE_FORMAT,
     DATE_INPUT_FORMAT,
     clear_prepared_backup,
+    confirm_sample_replacement,
     empty_state,
     json_upload,
     save_state,
@@ -75,6 +76,7 @@ def _save_rule(state: BackupState, rule: RulePack) -> None:
         message,
         "snapshot",
         "cancellations",
+        reset_evaluation=changed_units,
     )
 
 
@@ -280,7 +282,12 @@ def _render_semester(state: BackupState | None, rule: RulePack | None) -> None:
         return
     updated = Semester(
         id=semester.id if semester else uuid4().hex,
-        label=semester.label if semester else "My semester",
+        label=(
+            semester.label
+            if semester
+            and not (warning and st.session_state.get("sample_semester_id") == semester.id)
+            else "My semester"
+        ),
         start_date=start,
         end_date=end,
         exam_cutoff_date=cutoff,
@@ -324,6 +331,7 @@ def _render_semester(state: BackupState | None, rule: RulePack | None) -> None:
         "semester",
         "snapshot",
         "cancellations",
+        reset_evaluation=bool(warning),
     )
 
 
@@ -364,9 +372,7 @@ def _render_backup_body(state: BackupState | None, today: date) -> None:
             st.error(str(error))
         else:
             st.session_state.pop("custom_setup_rule", None)
-            st.session_state.pop("sample_semester_id", None)
-            st.session_state.pop("evaluation_override", None)
-            save_state(restored, "Backup loaded.", *_ALL_SECTIONS)
+            save_state(restored, "Backup loaded.", *_ALL_SECTIONS, reset_evaluation=True)
 
 
 def _render_backup(state: BackupState | None, today: date) -> None:
@@ -385,9 +391,7 @@ def load_sample(rule_dir: Path, today: date) -> None:
     st.session_state.pop("custom_setup_rule", None)
     st.session_state.pending_navigation = "Overview"
     sample = stanley_sample(rule, _SAMPLE_DATE)
-    st.session_state.sample_semester_id = sample.semester.id
-    st.session_state.pop("evaluation_override", None)
-    save_state(sample, "Loaded a made-up Stanley semester.", *_ALL_SECTIONS)
+    save_state(sample, "Loaded a made-up Stanley semester.", *_ALL_SECTIONS, sample=True)
 
 
 def render_setup(rule_dir: Path, today: date) -> None:
@@ -413,9 +417,7 @@ def render_setup(rule_dir: Path, today: date) -> None:
         st.success(notice)
     with st.container(key="sample-actions"):
         st.caption("Try a sample")
-        sample_allowed = state is None or st.checkbox(
-            "Replace my semester with sample data", key=widget_key("semester", "sample_reset")
-        )
+        sample_allowed = confirm_sample_replacement("setup")
         first, second = st.columns(2)
         with first:
             if (
@@ -441,12 +443,11 @@ def render_setup(rule_dir: Path, today: date) -> None:
                 st.session_state.pop("custom_setup_rule", None)
                 st.session_state.pending_navigation = "Overview"
                 sample = per_subject_sample(choices[_EXAMPLE], _SAMPLE_DATE)
-                st.session_state.sample_semester_id = sample.semester.id
-                st.session_state.pop("evaluation_override", None)
                 save_state(
                     sample,
                     "Loaded the made-up per-subject college.",
                     *_ALL_SECTIONS,
+                    sample=True,
                 )
     if state:
         st.text(state.semester.label)

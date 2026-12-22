@@ -5,7 +5,7 @@ from pathlib import Path
 import streamlit as st
 
 from chhutti.engine.calculate import calculate_dashboard
-from chhutti.ui._session import DATE_FORMAT, DATE_INPUT_FORMAT
+from chhutti.ui._session import DATE_FORMAT, DATE_INPUT_FORMAT, confirm_sample_replacement
 from chhutti.ui.components import card, header, header_chip, privacy_footer
 from chhutti.ui.dashboard import attendance_inputs, render_dashboard, render_rule_note
 from chhutti.ui.planner import render_planner
@@ -93,13 +93,17 @@ elif not ready:
         ["Set up your semester and timetable, or explore with a made-up sample."],
     )
     with st.container(key="welcome-actions"):
+        sample_allowed = confirm_sample_replacement(page)
         first, second = st.columns(2)
         with first:
             if st.button("Set up my semester", type="primary", width="stretch"):
                 st.session_state.pending_navigation = "Setup"
                 st.rerun()
         with second:
-            if st.button("Try a sample", width="stretch"):
+            if (
+                st.button("Try a sample", width="stretch", disabled=not sample_allowed)
+                and sample_allowed
+            ):
                 load_sample(rule_dir, today)
 elif today < state.snapshot.as_of:
     st.info(

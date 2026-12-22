@@ -188,5 +188,8 @@ def render_snapshot(state: BackupState | None, today: date) -> None:
         st.error(validation_message(error))
     else:
         save_state(
-            state.model_copy(update={"snapshot": updated}), "Attendance snapshot saved.", "snapshot"
+            state.model_copy(update={"snapshot": updated}),
+            "Attendance snapshot saved.",
+            "snapshot",
+            reset_evaluation=st.session_state.get("sample_semester_id") == state.semester.id,
         )

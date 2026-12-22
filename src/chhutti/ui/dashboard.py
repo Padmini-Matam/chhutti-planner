@@ -2,12 +2,13 @@
 
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from typing import Any, Literal
 
 import streamlit as st
 
 from chhutti.adapters.json_files import BackupState
+from chhutti.engine.calculate import eligibility_trace_percentage
 from chhutti.engine.ledger import LedgerResult, build_ledger
 from chhutti.engine.models import (
     AttendanceRecord,
@@ -130,7 +131,8 @@ def _input_rows(
     prefix: str = "",
     *,
     metric: str = "",
-    display_digits: int = 2,
+    rules: RulePack | None = None,
+    thresholds: tuple[Decimal, ...] = (),
 ) -> Iterator[tuple[str, str]]:
     for key, value in inputs.items():
         if value is None or isinstance(value, ScheduledClassList) or key in {"rounding", "digits"}:
@@ -148,7 +150,7 @@ def _input_rows(
                     group += f"{stage} · "
                     fields = dict(zip(("A", "T"), totals, strict=True))
                 yield from _input_rows(
-                    fields, subjects, unit, group, metric=metric, display_digits=display_digits
+                    fields, subjects, unit, group, metric=metric, rules=rules, thresholds=thresholds
                 )
             continue
 
@@ -220,19 +222,26 @@ def _input_rows(
                     "unknown": "Not enough information",
                     "impossible": "Recovery is impossible",
                 }.get(value, value)
-        if suffix == "%" and isinstance(value, Decimal):
-            value = value.quantize(Decimal(1).scaleb(-display_digits), rounding=ROUND_HALF_UP)
+        if key == "eligibility_pct":
+            assert rules is not None
+            yield (
+                prefix + label,
+                eligibility_trace_percentage(inputs["A"], inputs["T"], rules, thresholds),
+            )
+            continue
         yield prefix + label, _input_text(value) + suffix
 
 
-def _percentage_line(trace: CalculationTrace, unit: str) -> str:
+def _percentage_line(
+    trace: CalculationTrace, unit: str, rules: RulePack, thresholds: tuple[Decimal, ...]
+) -> str:
     attended, counted = trace.inputs["A"], trace.inputs["T"]
     singular = "class" if unit == "classes" else "period"
     attended_unit = singular if attended == 1 else unit
     counted_unit = singular if counted == 1 else unit
     return (
         f"{attended} {attended_unit} attended ÷ {counted} {counted_unit} counted "
-        f"× 100 = {number(trace.value)}%"
+        f"× 100 · {eligibility_trace_percentage(attended, counted, rules, thresholds)}"
     )
 
 
@@ -259,6 +268,23 @@ def show_math(
 ) -> None:
     """Show human-readable calculations, assumptions and named input rows."""
     items = list(traces)
+    thresholds = tuple(
+        dict.fromkeys(
+            value
+            for value in (
+                rules.thresholds.aggregate_pct,
+                rules.thresholds.theory_pct,
+                rules.thresholds.lab_pct,
+                rules.condonation.minimum_pct,
+                *(
+                    item.value
+                    for item in items
+                    if item.metric in {"threshold_pct", "buffer_threshold_pct"}
+                ),
+            )
+            if isinstance(value, Decimal)
+        )
+    )
     key = f"math-{what}-{bucket.bucket_id}" if bucket is not None else f"math-{what}"
     with st.expander(f"Show the math for {what}", key=key):
         if explanation:
@@ -274,10 +300,10 @@ def show_math(
                 ):
                     trace = next((item for item in items if item.metric == metric), None)
                     if trace is not None and trace.value is not None:
-                        st.write(f"{label} · {_percentage_line(trace, unit)}")
+                        st.write(f"{label} · {_percentage_line(trace, unit, rules, thresholds)}")
             else:
                 trace = next(item for item in items if item.metric == "display_pct")
-                st.write(_percentage_line(trace, unit))
+                st.write(_percentage_line(trace, unit, rules, thresholds))
             st.write(_rule_text(bucket, rules))
             if bucket.close_to_line:
                 st.write(f"Safety buffer target · {number(bucket.buffer_threshold_pct)}%")
@@ -310,19 +336,28 @@ def show_math(
         )
         for item in items:
             prefix = case_labels.get(item.metric, "")
+            inputs = item.inputs
+            if item.metric == "eligibility_pct" and item.value is not None:
+                inputs = {**inputs, "eligibility_pct": item.value}
             rows.update(
                 dict.fromkeys(
                     _input_rows(
-                        item.inputs,
+                        inputs,
                         subjects,
                         unit,
                         prefix,
                         metric=item.metric,
-                        display_digits=rounding.display_digits,
+                        rules=rules,
+                        thresholds=thresholds,
                     )
                 )
             )
-            if bucket is None and item.metric in _INPUT_LABELS and item.value is not None:
+            if (
+                bucket is None
+                and item.metric in _INPUT_LABELS
+                and item.metric != "eligibility_pct"
+                and item.value is not None
+            ):
                 rows.update(
                     dict.fromkeys(
                         _input_rows(
@@ -331,7 +366,8 @@ def show_math(
                             unit,
                             prefix,
                             metric=item.metric,
-                            display_digits=rounding.display_digits,
+                            rules=rules,
+                            thresholds=thresholds,
                         )
                     )
                 )
@@ -620,7 +656,9 @@ def render_dashboard(
         summary, tone = "Not enough information", "warning"
     elif any(bucket.quality == "estimate" for bucket in ordered):
         summary, tone = "Estimate", "warning"
-    elif recovery.status in {"not before cutoff", "impossible"}:
+    elif recovery.status in {"not before cutoff", "impossible"} and any(
+        bucket.threshold_met is False for bucket in ordered
+    ):
         summary, tone = "Can't recover", "error"
     elif any(bucket.in_condonation_band for bucket in ordered):
         summary, tone = "Condonation band", "warning"

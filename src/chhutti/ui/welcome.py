@@ -5,6 +5,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from chhutti.ui._session import confirm_sample_replacement
 from chhutti.ui.setup import load_sample
 
 
@@ -33,11 +34,15 @@ def render_welcome(rule_dir: Path, today: date) -> None:
         unsafe_allow_html=True,
     )
     with st.container(key="welcome-actions"):
+        sample_allowed = confirm_sample_replacement("welcome")
         first, second = st.columns([3, 2])
         with first:
             if st.button("Set up my semester", type="primary", width="stretch"):
                 st.session_state.pending_navigation = "Setup"
                 st.rerun()
         with second:
-            if st.button("Try a sample", width="stretch"):
+            if (
+                st.button("Try a sample", width="stretch", disabled=not sample_allowed)
+                and sample_allowed
+            ):
                 load_sample(rule_dir, today)

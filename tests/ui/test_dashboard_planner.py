@@ -1,8 +1,10 @@
 """Cover the dashboard and leave planner through Streamlit's normal entry point."""
 
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 from html import unescape
 from pathlib import Path
+from typing import Any
 
 import pytest
 from streamlit.testing.v1 import AppTest
@@ -13,8 +15,9 @@ from chhutti.engine.models import (
     AttendanceSnapshot,
     LeavePlan,
     PeriodRange,
+    RecoveryResult,
 )
-from chhutti.ui import setup
+from chhutti.ui import dashboard, setup
 from chhutti.ui.dashboard import attendance_inputs
 
 _APP = Path(__file__).resolve().parents[2] / "app.py"
@@ -64,7 +67,9 @@ def test_dashboard_shows_the_verdict_action_and_readable_calculation() -> None:
     math = next(
         item for item in app.expander if item.label == "Show the math for current attendance"
     )
-    assert math.markdown[0].value == "23 periods attended ÷ 30 periods counted × 100 = 76.67%"
+    assert math.markdown[0].value == (
+        "23 periods attended ÷ 30 periods counted × 100 · 23/30 ≈ 76.67%"
+    )
     assert "must reach 75%" in math.markdown[1].value
     assert any("Exact margin · 0.5 periods" in item.value for item in math.markdown)
     assert math.table[0].value.columns.tolist() == ["Input", "Value"]
@@ -78,6 +83,85 @@ def test_dashboard_shows_the_verdict_action_and_readable_calculation() -> None:
         "17/12/2026 · Programming Lab · 3 periods",
     ]
     assert len(upcoming.markdown) == 21
+
+
+def test_compliant_dashboard_ignores_recovery_failure_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _sample()
+    state = app.session_state["setup_state"]
+    cutoff = state.semester.exam_cutoff_date
+    state.snapshot = state.snapshot.model_copy(
+        update={
+            "as_of": cutoff,
+            "buckets": [AttendanceBucket(attended_periods=90, counted_periods=100)],
+        }
+    )
+    # Exercise the dashboard guard independently of the recovery engine fix.
+    original = dashboard.recovery_date
+
+    def failed_recovery(*args: Any, **kwargs: Any) -> RecoveryResult:
+        return original(*args, **kwargs).model_copy(update={"status": "not before cutoff"})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dashboard, "recovery_date", failed_recovery)
+        _date(app, "As of", cutoff + timedelta(days=1))
+        app.run()
+        assert not app.exception
+        status = next(
+            item.value for item in app.markdown if 'class="ch-card ch-status' in item.value
+        )
+        assert "above the minimum" in status.lower()
+        assert "out of reach" not in status
+    app.run()
+    assert not app.exception
+    status = next(item.value for item in app.markdown if 'class="ch-card ch-status' in item.value)
+    assert "above the minimum" in status.lower()
+    assert "out of reach" not in status
+    assert any("Already passing" in item.value for item in app.markdown)
+
+
+@pytest.mark.parametrize(
+    ("attended", "counted", "threshold", "method", "eligibility"),
+    [
+        (752, 1000, "75.25", "exact", "752/1000 = 75.2%"),
+        (74999, 100000, "75", "exact", "74999/100000 = 74.999%"),
+        (23, 30, "76.67", "exact", "23/30 ≈ 76.667%"),
+        (7524, 10000, "75.25", "half_up", "7524/10000 → 75.24%"),
+    ],
+)
+def test_math_distinguishes_exact_eligibility_from_threshold(
+    attended: int,
+    counted: int,
+    threshold: str,
+    method: str,
+    eligibility: str,
+) -> None:
+    app = _sample()
+    state = app.session_state["setup_state"]
+    state.rule_pack = state.rule_pack.model_copy(
+        update={
+            "thresholds": state.rule_pack.thresholds.model_copy(
+                update={"aggregate_pct": Decimal(threshold)}
+            ),
+            "rounding": state.rule_pack.rounding.model_copy(
+                update={"display_digits": 0, "eligibility": method, "digits": 2}
+            ),
+        }
+    )
+    state.snapshot = state.snapshot.model_copy(
+        update={"buckets": [AttendanceBucket(attended_periods=attended, counted_periods=counted)]}
+    )
+    app.run()
+    assert not app.exception
+    for title in ("current attendance", "attendance tile", "classes you can miss"):
+        math = next(item for item in app.expander if item.label == f"Show the math for {title}")
+        rows = math.table[0].value
+        assert f"{threshold}%" in rows.loc[rows.Input == "Required percentage", "Value"].tolist()
+        assert (
+            eligibility
+            in rows.loc[rows.Input == "Percentage used for eligibility", "Value"].tolist()
+        )
 
 
 def test_failing_lab_is_named_in_a_red_card_and_listed_first() -> None:

@@ -128,6 +128,44 @@ def test_loading_sample_over_existing_semester_requires_confirmation() -> None:
     assert not _checkbox(app, "Replace my semester with sample data").value
 
 
+@pytest.mark.parametrize("page", ["Overview", "Plan leave"])
+def test_empty_page_sample_requires_confirmation_for_saved_data(page: str) -> None:
+    sample = _sample_app().session_state["setup_state"]
+    before = empty_state(sample.semester, sample.rule_pack)
+    before.snapshot = sample.snapshot
+    app = _app()
+    _restore(app, before)
+    app.radio(key="navigation").set_value(page).run()
+    assert not app.exception
+    assert _button(app, "Try a sample").proto.disabled
+    app.run()
+    assert app.session_state["setup_state"] == before
+    _checkbox(app, "Replace my semester with sample data").check().run()
+    assert not _button(app, "Try a sample").proto.disabled
+    _button(app, "Try a sample").click().run()
+    assert not app.exception
+    assert app.session_state["setup_state"].timetable.subjects
+    assert app.session_state["route"] == "Overview"
+
+
+def test_empty_page_sample_requires_confirmation_for_saved_custom_rules() -> None:
+    app = _app()
+    _selectbox(app, "College rules").select("My college's rules").run()
+    app.text_input[0].set_value("76.25")
+    app.number_input[0].set_value(4)
+    _button(app, "Use my college's rules").click().run()
+    assert not app.exception
+    before = app.session_state["custom_setup_rule"]
+    app.radio(key="navigation").set_value("Overview").run()
+    assert _button(app, "Try a sample").proto.disabled
+    app.run()
+    assert app.session_state["custom_setup_rule"] == before
+    _checkbox(app, "Replace my semester with sample data").check().run()
+    _button(app, "Try a sample").click().run()
+    assert "custom_setup_rule" not in app.session_state
+    assert app.session_state["route"] == "Overview"
+
+
 def test_personal_backup_is_only_built_on_request_and_cleared(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

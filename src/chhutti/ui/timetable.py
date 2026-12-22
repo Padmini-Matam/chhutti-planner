@@ -106,7 +106,15 @@ def _render_import(state: BackupState | None, rule: RulePack) -> None:
         )
     if result.dropped_records or result.dropped_snapshot_subject_ids or result.dropped_leave_plans:
         message += " Entries that no longer match the timetable were removed."
-    save_state(updated, message, "semester", "timetable", "snapshot", "cancellations")
+    save_state(
+        updated,
+        message,
+        "semester",
+        "timetable",
+        "snapshot",
+        "cancellations",
+        reset_evaluation=True,
+    )
 
 
 def _editor_rows(timetable: Timetable) -> pd.DataFrame:
@@ -228,6 +236,7 @@ def _save_rows(rows: pd.DataFrame, state: BackupState) -> None:
         "timetable",
         "snapshot",
         "cancellations",
+        reset_evaluation=st.session_state.get("sample_semester_id") == state.semester.id,
     )
 
 

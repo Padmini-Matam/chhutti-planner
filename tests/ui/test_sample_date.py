@@ -1,6 +1,6 @@
 """Sample dates are reproducible independently of the student's clock."""
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -81,3 +81,53 @@ def test_sample_date_override_persists_across_navigation(monkeypatch: pytest.Mon
         2026, 12, 15
     )
     assert not app.exception
+
+
+def test_reset_sample_semester_clears_sample_date_and_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    today = date(2026, 12, 21)
+    monkeypatch.setattr(setup, "local_today", lambda: today)
+    app = AppTest.from_file(str(_APP), default_timeout=20).run()
+    next(button for button in app.button if button.label == "Try a sample").click().run()
+    next(item for item in app.checkbox if item.label == "Use a different as-of date").check().run()
+    next(item for item in app.date_input if item.label == "As of").set_value(
+        date(2026, 12, 15)
+    ).run()
+    before = app.session_state["setup_state"]
+    app.radio(key="navigation").set_value("Setup").run()
+    next(item for item in app.date_input if item.label == "Start date").set_value(
+        before.semester.start_date + timedelta(days=1)
+    )
+    next(item for item in app.checkbox if item.label == "Reset my attendance").check()
+    next(button for button in app.button if button.label == "Save semester").click().run()
+    assert not app.exception
+    assert app.session_state["setup_state"].semester.id == before.semester.id
+    assert "sample_semester_id" not in app.session_state
+    assert "evaluation_override" not in app.session_state
+    app.radio(key="navigation").set_value("Overview").run()
+    assert any(f"As of {today:%d/%m/%Y}" in item.value for item in app.caption)
+    assert not any("Sample shown" in item.value for item in app.caption)
+
+
+def test_personal_snapshot_replaces_sample_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    today = date(2026, 12, 21)
+    monkeypatch.setattr(setup, "local_today", lambda: today)
+    app = AppTest.from_file(str(_APP), default_timeout=20).run()
+    next(button for button in app.button if button.label == "Try a sample").click().run()
+    next(item for item in app.checkbox if item.label == "Use a different as-of date").check().run()
+    app.radio(key="navigation").set_value("Setup").run()
+    next(item for item in app.date_input if item.label == "Attendance as of").set_value(
+        date(2026, 12, 15)
+    )
+    next(item for item in app.number_input if item.label == "Attended").set_value(25)
+    next(
+        button for button in app.button if button.label == "Save attendance snapshot"
+    ).click().run()
+    assert not app.exception
+    assert "sample_semester_id" not in app.session_state
+    assert "evaluation_override" not in app.session_state
+    app.radio(key="navigation").set_value("Overview").run()
+    assert any(f"As of {today:%d/%m/%Y}" in item.value for item in app.caption)
+    status = next(item.value for item in app.markdown if 'class="ch-card ch-status' in item.value)
+    assert "Estimate" in status

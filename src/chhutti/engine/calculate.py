@@ -74,6 +74,47 @@ def passes_threshold(attended: int, counted: int, threshold: Decimal, rules: Rul
     return counted > 0 and _comparison_pct(Fraction(100 * attended, counted), rules) >= threshold
 
 
+def eligibility_trace_percentage(
+    attended: int, counted: int, rules: RulePack, thresholds: Sequence[Decimal]
+) -> str:
+    """Describe the exact ratio and the percentage used for eligibility.
+
+    Increase decimal precision when a rounded approximation would obscure a
+    comparison. For exceptionally close values, give the exact relationship
+    instead of a long string of decimal digits.
+    """
+    raw = Fraction(100 * attended, counted)
+    ratio = f"{attended}/{counted}"
+
+    def percentage(value: Decimal) -> str:
+        formatted = format(value, "f")
+        return f"{formatted.rstrip('0').rstrip('.') if '.' in formatted else formatted}%"
+
+    eligibility = _comparison_pct(raw, rules)
+    if isinstance(eligibility, Decimal):
+        return f"{ratio} → {percentage(eligibility)}"
+
+    def relationship(value: Fraction | Decimal, threshold: Decimal) -> str:
+        if value == threshold:
+            return "="
+        return "<" if value < threshold else ">"
+
+    for digits in range(max(2, rules.rounding.display_digits), 13):
+        rounded = round_for_eligibility(raw, "half_up", digits)
+        if all(
+            relationship(raw, threshold) == relationship(rounded, threshold)
+            for threshold in thresholds
+        ):
+            sign = "=" if raw == rounded else "≈"
+            return f"{ratio} {sign} {percentage(rounded)}"
+    comparisons = ", ".join(
+        f"{relationship(raw, threshold)} {percentage(threshold)}"
+        for threshold in thresholds
+        if relationship(raw, threshold) != relationship(rounded, threshold)
+    )
+    return f"{ratio} ({comparisons})"
+
+
 def _finite_decimal(value: Fraction) -> Decimal:
     # A terminating ratio needs at most this many decimal places after scaling away
     # the denominator's factors of 2 and 5.

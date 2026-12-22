@@ -45,12 +45,22 @@ def clear_prepared_backup() -> None:
     st.session_state.pop("prepared_backup", None)
 
 
-def save_state(state: BackupState, message: str, *refresh: str) -> None:
+def save_state(
+    state: BackupState,
+    message: str,
+    *refresh: str,
+    reset_evaluation: bool = False,
+    sample: bool = False,
+) -> None:
     """Keep a validated update in this session and refresh affected widgets."""
-    st.session_state.setup_state = state
-    if st.session_state.get("sample_semester_id") not in (None, state.semester.id):
+    previous = st.session_state.get("setup_state")
+    if sample:
+        st.session_state.sample_semester_id = state.semester.id
+        st.session_state.pop("evaluation_override", None)
+    elif reset_evaluation or (previous is not None and previous.semester.id != state.semester.id):
         st.session_state.pop("sample_semester_id", None)
         st.session_state.pop("evaluation_override", None)
+    st.session_state.setup_state = state
     st.session_state.setup_notice = message
     clear_prepared_backup()
     st.session_state.pop("backup_downloaded_at", None)
@@ -58,6 +68,19 @@ def save_state(state: BackupState, message: str, *refresh: str) -> None:
         key = f"generation_{section}"
         st.session_state[key] = st.session_state.get(key, 0) + 1
     st.rerun()
+
+
+def confirm_sample_replacement(section: str) -> bool:
+    """Require explicit confirmation before replacing any saved setup or custom rules."""
+    if (
+        st.session_state.get("setup_state") is None
+        and st.session_state.get("custom_setup_rule") is None
+    ):
+        return True
+    return st.checkbox(
+        "Replace my semester with sample data",
+        key=widget_key("semester", f"{section}_sample_reset"),
+    )
 
 
 def unknown_snapshot(rule: RulePack, as_of: date, subjects: list[Subject]) -> AttendanceSnapshot:

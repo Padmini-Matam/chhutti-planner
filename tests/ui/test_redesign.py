@@ -205,16 +205,18 @@ def test_trace_rows_label_round_and_pluralize_inputs() -> None:
             {
                 "threshold_pct": Decimal("77"),
                 "eligibility_pct": Decimal("66.6666666667"),
-                "A": 1,
+                "A": 2,
+                "T": 3,
                 "status": "found",
             },
             {},
             "periods",
             metric="buffer_safe_skip_periods",
-            display_digits=2,
+            rules=load_rule_pack(ROOT / "rule_packs" / "stanley-ou-2023.yaml"),
+            thresholds=(Decimal("77"),),
         )
     )
     assert rows["Required percentage with safety buffer"] == "77%"
-    assert rows["Percentage used for eligibility"] == "66.67%"
-    assert rows["Attended total (A)"] == "1 period"
+    assert rows["Percentage used for eligibility"] == "2/3 ≈ 66.67%"
+    assert rows["Attended total (A)"] == "2 periods"
     assert rows["Recovery outcome"] == "Recovery date found"
