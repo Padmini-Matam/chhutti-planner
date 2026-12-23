@@ -6,7 +6,8 @@
 |---|---|
 | Live app | https://chhutti.streamlit.app/ |
 | Repository | https://github.com/Padmini-Matam/chhutti-planner |
-| Releases | [v1.0.0](https://github.com/Padmini-Matam/chhutti-planner/releases/tag/v1.0.0) (first deploy) · [v1.1.0](https://github.com/Padmini-Matam/chhutti-planner/releases/tag/v1.1.0) (redesign + hardening) |
+| Releases | [v1.0.0](https://github.com/Padmini-Matam/chhutti-planner/releases/tag/v1.0.0) (first deploy) · [v1.1.0](https://github.com/Padmini-Matam/chhutti-planner/releases/tag/v1.1.0) (redesign + hardening) · [v1.2.0](https://github.com/Padmini-Matam/chhutti-planner/releases/tag/v1.2.0) (student feedback: setup flow + Excel/CSV upload) |
+| Demo video | [docs/evidence/43-demo.mp4](evidence/43-demo.mp4): ~90 s captioned walkthrough, recorded by Codex with a scripted browser ([tools/demo/](../tools/demo/)) |
 | Builder | Matam Padmini (solo) |
 | Workshop | GeeksforGeeks × OpenAI "Build with Codex", 28 Nov 2026 |
 | Session log | [docs/CODEX_LOG.md](CODEX_LOG.md): every Codex session with surface, exact model, effort, prompt, result and what I corrected (append-only) |
@@ -15,11 +16,11 @@
 
 | Criterion | Weight | Where the evidence is |
 |---|---:|---|
-| Lifecycle coverage | 30 | [Section 1](#1-lifecycle-coverage): eight stages, each with artefacts in the repo, plus two full post-launch iterations (P12, P13) |
-| Codex capability use | 25 | [Section 2](#2-codex-capabilities-used): CLI, app, Code Review, GitHub review, repo skill, image input, browser capture, scheduled task |
+| Lifecycle coverage | 30 | [Section 1](#1-lifecycle-coverage): eight stages, each with artefacts in the repo, plus three post-launch iterations: P12 (my feedback), P13 (monitoring), P14 (student feedback) |
+| Codex capability use | 25 | [Section 2](#2-codex-capabilities-used): CLI, app, Code Review, GitHub review, repo skill, image input, browser capture, scheduled task, scripted demo video |
 | Model / reasoning-effort discipline | 20 | [Section 3](#3-models-and-reasoning-effort) and [CODEX_LOG.md](CODEX_LOG.md) |
-| Working result / craft | 15 | Live app, 291 tests, [Section 5](#5-bugs-caught-before-users-saw-them) |
-| Problem / originality | 10 | [docs/01_understand.md](01_understand.md), [docs/02_findings.md](02_findings.md) |
+| Working result / craft | 15 | Live app, 411 tests, [Section 5](#5-bugs-caught-before-users-saw-them) |
+| Problem / originality | 10 | [docs/01_understand.md](01_understand.md), [docs/02_findings.md](02_findings.md) (incl. the student validation of v1.1.0) |
 
 ---
 
@@ -31,10 +32,10 @@
 | 2 | **Plan** | Architecture: a pure engine (no I/O, no clock, Decimal/Fraction only, traces for every number), strict YAML rule packs, build order P1–P11 with a model and effort chosen per step. Revised after my review. | Codex · GPT-6.2-Astra · High | [03_plan.md](03_plan.md), `03-astra-high.png` |
 | 3 | **Set up** | `AGENTS.md` (rules Codex must follow: never guess a rule value, no student data, append-only log, no external runtime assets), CI, branch protection (PR required, `checks` must pass, no force pushes), one issue per step. | Codex CLI · GPT-6-Luna · Low for docs | [AGENTS.md](../AGENTS.md), `05-branch-protection.png`, `06-branch-rules.png` |
 | 4 | **Build** | Engine (models, rules, schedule, ledger, calculate, simulate), adapters (strict YAML, JSON backup, timetable sharing), Streamlit UI. One issue → branch → PR per step. | Codex app + CLI · GPT-6.2-Sol | `08-app-sol62.png`, PR history |
-| 5 | **Test** | Unit, property-based (Hypothesis; nightly profile 500 examples), hand-calculated golden cases (e.g. 66/89 = 74.16%; 73/96 = 76.04%; recovery 21 Dec 2026), Streamlit AppTests for every display state, a CI smoke test that installs the app exactly as Streamlit Cloud does, a regression that runs the current app against the previous installed package, and a test that blocks external asset URLs. 250 tests at v1.0.0 → **291** at v1.1.0. | Codex · GPT-6.2-Sol | `tests/`, CI runs |
+| 5 | **Test** | Unit, property-based (Hypothesis; nightly profile 500 examples), hand-calculated golden cases (e.g. 66/89 = 74.16%; 73/96 = 76.04%; recovery 21 Dec 2026), Streamlit AppTests for every display state, a CI smoke test that installs the app exactly as Streamlit Cloud does, a regression that runs the current app against the previous installed package, a test that blocks external asset URLs, and robustness tests for uploaded files (limits, malformed workbooks, formula-like cells, multi-line names, overlaps). 250 tests at v1.0.0 → 291 at v1.1.0 → **411** at v1.2.0. | Codex · GPT-6.2-Sol | `tests/`, CI runs |
 | 6 | **Review** | Every PR had two reviews: `@codex review` on GitHub plus a private review in the Codex app's Code Review tab, then a written decisions comment (accept / fix / reject with a reason). Visual reviews by the visual model for UI work. | GitHub Codex review; Codex app Code Review; GPT-6.1-Terra | `09-github-codex-review.png`, [Section 4](#4-review-decisions) |
 | 7 | **Deploy** | Streamlit Community Cloud, Python 3.12, pinned `requirements.txt`, smoke-tested by hand on desktop and phone after each release. | — | `26-live-deployed.png`, `27-live-dashboard.png`, `28-live-phone.jpeg`, `40-live-redesign-*.png`, `41-live-phone-*.jpeg` |
-| 8 | **Automate & maintain** | Nightly GitHub Action: full tests plus a **real-browser** live-site check (headless Chromium) that fails if the page shows an error, and opens an issue on failure. It caught a real failure (issue #25 → PR #26). A `rulepack-from-policy` Codex skill turned the Osmania University regulations into a draft rule pack; Codex **stopped and asked** instead of guessing values the policy doesn't state. Weekly scheduled Codex health check. Two post-launch iterations driven by feedback and monitoring (P12 redesign, P13 deploy hardening). | GitHub Actions; repo skill · GPT-6.2-Sol; Codex scheduled task · GPT-6-Luna · Low | `29-nightly-run.png`, `29b-auto-issue.png`, `30-codex-asks-q1.png`, `31-codex-asks-q2.png`, `32-scheduled-task.png`, `42-nightly-browser-check.png` |
+| 8 | **Automate & maintain** | Nightly GitHub Action: full tests plus a **real-browser** live-site check (headless Chromium) that fails if the page shows an error, and opens an issue on failure. It caught a real failure (issue #25 → PR #26). A `rulepack-from-policy` Codex skill turned the Osmania University regulations into a draft rule pack; Codex **stopped and asked** instead of guessing values the policy doesn't state. Weekly scheduled Codex health check. Three post-launch iterations driven by feedback and monitoring (P12 redesign, P13 deploy hardening, P14 student-feedback setup and upload). | GitHub Actions; repo skill · GPT-6.2-Sol; Codex scheduled task · GPT-6-Luna · Low | `29-nightly-run.png`, `29b-auto-issue.png`, `30-codex-asks-q1.png`, `31-codex-asks-q2.png`, `32-scheduled-task.png`, `42-nightly-browser-check.png` |
 
 ### P12: redesign driven by user feedback (22–23 Dec, PR #29)
 
@@ -56,6 +57,22 @@ Evidence: `33-terra-design-spec.png`, `34-redesign-local-*.png`, `35-network-loc
 
 Right after merging P12 I opened the live site: for about a minute it showed an ImportError while Streamlit Cloud redeployed (the new `app.py` briefly ran against the previously installed package), then recovered by itself. Two gaps followed from that: the app could be briefly out of step with its package, and the nightly check only tested that the site answered (an error page still returns HTTP 200). Fixed with GPT-6.2-Sol at **Medium** effort: `app.py` now imports the repository's own code; CI runs the current app against the real pre-P12 package; the nightly check now opens the site in headless Chromium and fails on any error box. My first explanation of the cause was wrong (I assumed Cloud never reinstalls). It was corrected openly on issue #30 rather than left in place.
 
+### P14: validate with students, then iterate (23 Dec, PRs #34 and #35)
+
+Three students tried v1.1.0 on their own devices (CSE 5th sem, AI&DS 4th sem, AI&ML 2nd sem; recorded without names, see the "Validate" section of [02_findings.md](02_findings.md)). All three said they would use it and named privacy as a reason (*"having it private is super… We all will definitely use it"*), so assumption A7 moved to **Pass**. They also showed where setup hurt:
+
+| Student said | What it revealed | Built |
+|---|---|---|
+| Typing the whole timetable takes too long; upload Excel or a photo | Manual entry is the biggest setup cost | **PR #35:** Excel/CSV upload with downloadable templates, row-numbered errors, sheet picker, preview before applying. Photo reading deliberately **not** built: unreliable, and it would send images to an outside service |
+| 70 students typing the same timetable | "Share with classmates" already existed but nobody found it | **PR #34:** import/share shown first on the Timetable step and on Welcome |
+| No Next button after step 1 | The stepper was only a visual guide | **PR #34:** working Next/Back with progress |
+| Is my data stored? No field for my name? | Privacy by design, but unexplained | **PR #34:** "Nothing is saved… download your backup"; "No name or account needed" |
+| Only for Stanley? | Custom college rules already existed | **PR #34:** Welcome says it works with your college's own rules |
+
+**Check before building:** for P14a, Codex first reported what already existed (custom rules: yes; timetable import: JSON only), which changed what I asked it to build. For P14b it proposed the template columns and the new `openpyxl` dependency and waited for "go"; I adjusted four points (engineering examples, sheet picker, extra-session warning, a test proving labs can't be counted twice).
+
+**Reviews mattered most here:** on PR #35 the GitHub review found no major issues, but the private review at **High** effort found **six P1s** in how unusual uploads were handled (unbounded error output, double-counted overlaps, silently dropped classes, formula-like cells in exported files, multi-line names rendered as headings, setups too large to back up). On PR #34 it found that Next/Back could silently discard edits and leave attendance stale. All were fixed with regression tests that failed first (36 cases for PR #35). The PR #35 fixes added input validation to `engine/models.py` and overlap detection to `engine/schedule.py`; no calculation changed and all golden tests pass unchanged.
+
 ---
 
 ## 2. Codex capabilities used
@@ -69,10 +86,11 @@ Right after merging P12 I opened the live site: for about a minute it showed an 
 | `AGENTS.md` | Project rules Codex follows (no guessed rule values, privacy, append-only log, local assets only) | [AGENTS.md](../AGENTS.md) |
 | Repo skill | `.agents/skills/rulepack-from-policy/`: policy PDF → cited, draft YAML rule pack | `30-…`, `31-…` |
 | Asking instead of guessing | Codex stopped on unstated Osmania values; I chose labelled conservative placeholders | `30-codex-asks-q1.png`, `31-codex-asks-q2.png` |
-| Plan before build | For P12, Codex gave a file-by-file plan and waited for "go" | P12 thread, [SPEC.md](design/SPEC.md) |
+| Plan before build | For P12, Codex gave a file-by-file plan and waited for "go"; for P14b it proposed the template and dependency and waited | P12 thread, [SPEC.md](design/SPEC.md), PR #35 |
+| Check before building | For P14a, Codex reported what already existed before changing anything | PR #34 description |
 | Image input (visual model) | Terra read the mockup PNGs to write the spec and the measured visual diff | [SPEC.md](design/SPEC.md), [VISUAL_DIFF.md](design/VISUAL_DIFF.md) |
 | Browser capture / visual checking | Codex ran the app, captured desktop and phone screenshots and compared them with mockups | `18–25`, `34-…`, `36-…`, `37-…`, `38-…`, `39-…` |
-| Demo recording | Recording of the PR #18 behaviour | `11-pr18-demo.webm` |
+| Demo recording | Recording of the PR #18 behaviour; the final ~90 s captioned demo, produced by a Codex-built scripted-browser tool | `11-pr18-demo.webm`, `43-demo.mp4`, [tools/demo/](../tools/demo/) |
 | Scheduled task | Weekly read-only health check (tests, nightly runs, open issues, draft rules) | `32-scheduled-task.png` |
 | Automation it built | Nightly Action with real-browser check and automatic issues | `29-…`, `29b-…`, `42-…` |
 
@@ -85,8 +103,8 @@ The rule I followed: **the most capable model only where a mistake is expensive,
 | Model | Effort | Used for | Why |
 |---|---|---|---|
 | GPT-6.2-Astra (most capable) | High | Architecture plan | Wrong architecture is the most expensive mistake to undo |
-| GPT-6.2-Sol (main coding model) | High | Engine and UI builds, the P12 redesign, the four eligibility bugs from the PR #29 review | Multi-file changes and bugs that could tell a student the wrong thing |
-| GPT-6.2-Sol | Medium | Nightly redirect fix (PR #26), P12 declutter round, P13 deploy hardening, private review of PR #31 | Small, well-scoped changes; High would have cost more for no benefit |
+| GPT-6.2-Sol (main coding model) | High | Engine and UI builds, the P12 redesign, the four eligibility bugs from the PR #29 review, the Next/Back data-loss fix (PR #34), Excel/CSV upload and its six fixes (PR #35), the private review of PR #35 | Multi-file changes, untrusted uploaded files, and bugs that could tell a student the wrong thing |
+| GPT-6.2-Sol | Medium | Nightly redirect fix (PR #26), P12 declutter round, P13 deploy hardening, P14a setup flow, private reviews of PRs #31 and #34, the demo-video tool | Small, well-scoped changes and tooling; High would have cost more for no benefit |
 | GPT-6.1-Terra (visual) | Medium → High | Design spec from mockups (Medium); element-by-element visual diff (High) | Reads images; High where every pixel difference had to be measured |
 | GPT-6-Luna | Low | Docs; weekly scheduled health check | Routine text and read-only checks |
 
@@ -116,6 +134,9 @@ Every PR has a decisions comment (finding → accept / fix / reject with a reaso
 | #26 | Fix nightly live-site check | Root cause: missing cookie jar → redirect loop; fixed; actions moved to v7 |
 | #29 | P12: UI redesign | Private review: 4 × P1; GitHub review: 1 × P2 (same as one P1). All fixed with regression tests (one in the engine, separate commit); re-review clean |
 | #31 | P13: deploy hardening and browser-based live check | Both reviews clean; three known limitations accepted and recorded |
+| #32 | Evidence pack for v1.1.0 | Docs only: GitHub review only, a deliberate effort choice |
+| #34 | P14a: setup flow from student feedback | GitHub review clean; private review found 2 × P1 (Next/Back discarding edits; imported text rendered as Markdown). Both fixed with regression tests; re-review clean |
+| #35 | P14b: Excel and CSV timetable upload | GitHub review clean; private review (High) found 6 × P1 in upload handling. All fixed; 36 regression cases failed first; re-review clean |
 
 ---
 
@@ -139,6 +160,14 @@ Every PR has a decisions comment (finding → accept / fix / reject with a reaso
 | Resetting a sample kept the sample date pinned | The student's own data evaluated on the wrong date | Private review (PR #29) |
 | "Try a sample" could overwrite saved data without asking | Data loss | Private review (PR #29) |
 | App briefly out of step with its package during redeploy; nightly check blind to error pages | Visitors could see an error page, and monitoring wouldn't notice | Me, checking the live site after merge → P13 |
+| Setup Next/Back silently discarded edits; attendance could revert to old figures behind a ✓ | Stale attendance → wrong leave advice | Private review (PR #34) |
+| Imported timetable text rendered as Markdown, able to load an outside image | Broke the privacy and local-assets promise | Private review (PR #34) |
+| Small uploads could produce huge error output | Could slow the live app for everyone | Private review (PR #35) |
+| An uploaded lab overlapping an extra session counted twice | Wrong attendance numbers | Private review (PR #35) |
+| A malformed workbook silently dropped a class | Wrong timetable with no error shown | Private review (PR #35) |
+| Formula-like cells survived into downloaded files | Spreadsheet apps would evaluate them | Private review (PR #35) |
+| Multi-line names rendered as headings that could look like a verdict | Misleading results page | Private review (PR #35) |
+| An upload could create a setup too large to back up or share | Student could lose their setup | Private review (PR #35) |
 
 ---
 
@@ -149,7 +178,9 @@ Every PR has a decisions comment (finding → accept / fix / reject with a reaso
 - No line chart of attendance over time: the engine has no day-by-day timeline, and drawing one would mean inventing points. The leave journey shows three traced points instead.
 - The UI matches the mockups closely but not pixel for pixel (content width, some native Streamlit widgets); the accepted differences are listed in PR #29.
 - The nightly browser check confirms the page renders without errors; it does not test a long session's connection, and an unusually slow wake-up can raise a false alarm (accepted in PR #31).
-- Interviews were recorded as a group summary, not per student.
+- Timetable upload uses a list template (one row per class). Reading a college's own grid-shaped timetable, or a photo of it, is not supported: both would mean guessing, and a photo would have to go to an outside service.
+- The demo video has captions but no voice-over.
+- Interviews were recorded as a group summary, not per student; the v1.1.0 validation had three students.
 - Live teacher updates and portal integration are out of scope (see [02_findings.md](02_findings.md)).
 
 ---
@@ -178,3 +209,4 @@ Every PR has a decisions comment (finding → accept / fix / reject with a reaso
 | `39-final-*.png` | Decluttered Overview, both samples, desktop and phone |
 | `40-live-redesign-*.png`, `41-live-phone-*.jpeg` | Redesign live on desktop and phone |
 | `42-nightly-browser-check.png` | Nightly real-browser check passing on the live site |
+| `43-demo.mp4`, `43-demo-still-*.png` | Captioned demo video recorded by Codex, and stills from it |
