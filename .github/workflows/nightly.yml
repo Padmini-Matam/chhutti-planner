@@ -24,7 +24,13 @@ jobs:
 
   live-site:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
       - name: Check the live Streamlit site
         run: |
           cookie_jar=$(mktemp)
@@ -36,6 +42,12 @@ jobs:
             https://chhutti.streamlit.app/)
           echo "HTTP status: $status"
           test "$status" = 200
+      - name: Install headless Chromium
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Check the rendered Welcome page
+        run: python .github/scripts/check_live_site.py
 
   report-failure:
     needs: [tests, live-site]
