@@ -6,7 +6,7 @@
 |---|---|
 | Live app | https://chhutti.streamlit.app/ |
 | Repository | https://github.com/Padmini-Matam/chhutti-planner |
-| Release | [v1.0.0](https://github.com/Padmini-Matam/chhutti-planner/releases/tag/v1.0.0) |
+| Releases | [v1.0.0](https://github.com/Padmini-Matam/chhutti-planner/releases/tag/v1.0.0) (first deploy) · [v1.1.0](https://github.com/Padmini-Matam/chhutti-planner/releases/tag/v1.1.0) (redesign + hardening) |
 | Builder | Matam Padmini (solo) |
 | Workshop | GeeksforGeeks × OpenAI "Build with Codex", 28 Nov 2026 |
 | Session log | [docs/CODEX_LOG.md](CODEX_LOG.md): every Codex session with surface, exact model, effort, prompt, result and what I corrected (append-only) |
@@ -15,10 +15,10 @@
 
 | Criterion | Weight | Where the evidence is |
 |---|---:|---|
-| Lifecycle coverage | 30 | [Section 1](#1-lifecycle-coverage): eight stages, each with artefacts in the repo |
-| Codex capability use | 25 | [Section 2](#2-codex-capabilities-used): CLI, app, Code Review, GitHub review, repo skill, browser capture, automation |
+| Lifecycle coverage | 30 | [Section 1](#1-lifecycle-coverage): eight stages, each with artefacts in the repo, plus two full post-launch iterations (P12, P13) |
+| Codex capability use | 25 | [Section 2](#2-codex-capabilities-used): CLI, app, Code Review, GitHub review, repo skill, image input, browser capture, scheduled task |
 | Model / reasoning-effort discipline | 20 | [Section 3](#3-models-and-reasoning-effort) and [CODEX_LOG.md](CODEX_LOG.md) |
-| Working result / craft | 15 | Live app, [Section 5](#5-bugs-caught-before-users-saw-them), tests (TODO: final count) |
+| Working result / craft | 15 | Live app, 291 tests, [Section 5](#5-bugs-caught-before-users-saw-them) |
 | Problem / originality | 10 | [docs/01_understand.md](01_understand.md), [docs/02_findings.md](02_findings.md) |
 
 ---
@@ -29,14 +29,14 @@
 |---|---|---|---|---|
 | 1 | **Understand** | Problem statement, two personas (per-subject and aggregate colleges), assumptions with "Pass if" targets, university rules table. Interviews with 9 students (1st–4th year, AI&DS, IT, CSE, AI&ML, EEE). Findings: A1 and A2 failed (students don't know their college's rule or how labs are weighted), which changed the design. | Written by me; Codex not used for the interviews | [01_understand.md](01_understand.md), [02_findings.md](02_findings.md) |
 | 2 | **Plan** | Architecture: a pure engine (no I/O, no clock, Decimal/Fraction only, traces for every number), strict YAML rule packs, build order P1–P11 with a model and effort chosen per step. Revised after my review. | Codex · GPT-6.2-Astra · High | [03_plan.md](03_plan.md), `03-astra-high.png` |
-| 3 | **Set up** | `AGENTS.md` (rules Codex must follow: never guess a rule value, no student data, append-only log), CI, branch protection (PR required, `checks` must pass, no force pushes), issues P1–P11. | Codex CLI · GPT-6-Luna · Low for docs | [AGENTS.md](../AGENTS.md), `05-branch-protection.png`, `06-branch-rules.png` |
+| 3 | **Set up** | `AGENTS.md` (rules Codex must follow: never guess a rule value, no student data, append-only log, no external runtime assets), CI, branch protection (PR required, `checks` must pass, no force pushes), one issue per step. | Codex CLI · GPT-6-Luna · Low for docs | [AGENTS.md](../AGENTS.md), `05-branch-protection.png`, `06-branch-rules.png` |
 | 4 | **Build** | Engine (models, rules, schedule, ledger, calculate, simulate), adapters (strict YAML, JSON backup, timetable sharing), Streamlit UI. One issue → branch → PR per step. | Codex app + CLI · GPT-6.2-Sol | `08-app-sol62.png`, PR history |
-| 5 | **Test** | Unit, property-based (Hypothesis; nightly profile 500 examples), hand-calculated golden cases (e.g. 66/89 = 74.16%; 73/96 = 76.04%; recovery 21 Dec 2026), Streamlit AppTests, a CI smoke test that installs the app exactly as Streamlit Cloud does, and a test that blocks external asset URLs. 250 tests at v1.0.0; TODO final count after P12. | Codex · GPT-6.2-Sol | `tests/`, CI runs |
-| 6 | **Review** | Every PR had two reviews: `@codex review` on GitHub plus a deeper review in the Codex app's Code Review tab, then a written decisions comment (accept / fix / reject with a reason). Visual reviews by the visual model before and after UI changes. | GitHub Codex review; Codex app Code Review; GPT-6.1-Terra | `09-github-codex-review.png`, [Section 4](#4-review-decisions) |
-| 7 | **Deploy** | Streamlit Community Cloud, Python 3.12, pinned `requirements.txt`, smoke-tested by hand on desktop and phone; release v1.0.0. | — | `26-live-deployed.png`, `27-live-dashboard.png`, `28-live-phone.jpeg` |
-| 8 | **Automate & maintain** | Nightly GitHub Action (full tests + live-site check) that opens an issue on failure. It caught a real failure (issue #25), fixed through PR #26. A `rulepack-from-policy` Codex skill turned the Osmania University regulations into a draft rule pack; Codex **stopped and asked** instead of guessing values the policy doesn't state. Weekly scheduled Codex health check (TODO). P12 UI redesign from user feedback. | GitHub Actions; repo skill · GPT-6.2-Sol; Codex scheduled task · GPT-6-Luna · Low | `29-nightly-run.png`, `29b-auto-issue.png`, `30-codex-asks-q1.png`, `31-codex-asks-q2.png`, `32-scheduled-task.png` (TODO) |
+| 5 | **Test** | Unit, property-based (Hypothesis; nightly profile 500 examples), hand-calculated golden cases (e.g. 66/89 = 74.16%; 73/96 = 76.04%; recovery 21 Dec 2026), Streamlit AppTests for every display state, a CI smoke test that installs the app exactly as Streamlit Cloud does, a regression that runs the current app against the previous installed package, and a test that blocks external asset URLs. 250 tests at v1.0.0 → **291** at v1.1.0. | Codex · GPT-6.2-Sol | `tests/`, CI runs |
+| 6 | **Review** | Every PR had two reviews: `@codex review` on GitHub plus a private review in the Codex app's Code Review tab, then a written decisions comment (accept / fix / reject with a reason). Visual reviews by the visual model for UI work. | GitHub Codex review; Codex app Code Review; GPT-6.1-Terra | `09-github-codex-review.png`, [Section 4](#4-review-decisions) |
+| 7 | **Deploy** | Streamlit Community Cloud, Python 3.12, pinned `requirements.txt`, smoke-tested by hand on desktop and phone after each release. | — | `26-live-deployed.png`, `27-live-dashboard.png`, `28-live-phone.jpeg`, `40-live-redesign-*.png`, `41-live-phone-*.jpeg` |
+| 8 | **Automate & maintain** | Nightly GitHub Action: full tests plus a **real-browser** live-site check (headless Chromium) that fails if the page shows an error, and opens an issue on failure. It caught a real failure (issue #25 → PR #26). A `rulepack-from-policy` Codex skill turned the Osmania University regulations into a draft rule pack; Codex **stopped and asked** instead of guessing values the policy doesn't state. Weekly scheduled Codex health check. Two post-launch iterations driven by feedback and monitoring (P12 redesign, P13 deploy hardening). | GitHub Actions; repo skill · GPT-6.2-Sol; Codex scheduled task · GPT-6-Luna · Low | `29-nightly-run.png`, `29b-auto-issue.png`, `30-codex-asks-q1.png`, `31-codex-asks-q2.png`, `32-scheduled-task.png`, `42-nightly-browser-check.png` |
 
-### P12 — redesign driven by user feedback (22 Dec)
+### P12: redesign driven by user feedback (22–23 Dec, PR #29)
 
 I wasn't satisfied with the first UI (plain text on a dark background), so the redesign went through its own mini-lifecycle:
 
@@ -47,8 +47,14 @@ I wasn't satisfied with the first UI (plain text on a dark background), so the r
 5. **Human test in a real browser** found a mixed dark/light theme that made labels invisible for anyone in dark mode. The automated tests could not see this.
 6. **Visual diff:** GPT-6.1-Terra (High) measured every difference from the mockups → [design/VISUAL_DIFF.md](design/VISUAL_DIFF.md); Sol fixed from that list.
 7. **CI caught a deployment-only bug:** fonts were found relative to the repo, which works on my laptop but crashes on Streamlit Cloud's normal install. Fixed by packaging the fonts with the code.
+8. **My review** found the sample was evaluated against the real date, so it would have degraded every day for judges; it is now pinned to its own snapshot date, with a test. A focused declutter round used **Medium** effort.
+9. **Two reviews** found four P1 bugs (one also in the engine); all fixed with regression tests that failed first; the re-review was clean.
 
-Evidence: `33-terra-design-spec.png`, `34-redesign-local-*.png`, `36-compare-*.png`, `37-terra-current-*.png`, `38-after-*.png`.
+Evidence: `33-terra-design-spec.png`, `34-redesign-local-*.png`, `35-network-local-only.png`, `36-compare-*.png`, `37-terra-current-*.png`, `38-after-*.jpg`, `39-final-*.png`.
+
+### P13: deploy hardening found by checking the live site (23 Dec, PR #31)
+
+Right after merging P12 I opened the live site: for about a minute it showed an ImportError while Streamlit Cloud redeployed (the new `app.py` briefly ran against the previously installed package), then recovered by itself. Two gaps followed from that: the app could be briefly out of step with its package, and the nightly check only tested that the site answered (an error page still returns HTTP 200). Fixed with GPT-6.2-Sol at **Medium** effort: `app.py` now imports the repository's own code; CI runs the current app against the real pre-P12 package; the nightly check now opens the site in headless Chromium and fails on any error box. My first explanation of the cause was wrong (I assumed Cloud never reinstalls). It was corrected openly on issue #30 rather than left in place.
 
 ---
 
@@ -58,30 +64,33 @@ Evidence: `33-terra-design-spec.png`, `34-redesign-local-*.png`, `36-compare-*.p
 |---|---|---|
 | Codex CLI | Setup, early build steps, docs | `02-low-effort.png` |
 | Codex desktop app (local project) | Most build work, linked to the local repo and GitHub | `08-app-sol62.png` |
-| Code Review tab (app) | Deep review of every PR before merge | PR decisions comments |
-| GitHub cloud review (`@codex review`) | Second, independent review on every PR | `09-github-codex-review.png` |
+| Code Review tab (app) | Private review of every PR before merge | PR decisions comments |
+| GitHub cloud review (`@codex review`) | Second, independent review on every PR, plus a re-review after fixes | `09-github-codex-review.png` |
 | `AGENTS.md` | Project rules Codex follows (no guessed rule values, privacy, append-only log, local assets only) | [AGENTS.md](../AGENTS.md) |
 | Repo skill | `.agents/skills/rulepack-from-policy/`: policy PDF → cited, draft YAML rule pack | `30-…`, `31-…` |
 | Asking instead of guessing | Codex stopped on unstated Osmania values; I chose labelled conservative placeholders | `30-codex-asks-q1.png`, `31-codex-asks-q2.png` |
-| Browser capture / visual checking | Codex ran the app, captured screenshots and compared them with mockups | `18–25`, `34-…`, `37-…`, `38-…` |
-| Image input (visual model) | Terra read the mockup PNGs to write the spec and the visual diff | [SPEC.md](design/SPEC.md), [VISUAL_DIFF.md](design/VISUAL_DIFF.md) |
+| Plan before build | For P12, Codex gave a file-by-file plan and waited for "go" | P12 thread, [SPEC.md](design/SPEC.md) |
+| Image input (visual model) | Terra read the mockup PNGs to write the spec and the measured visual diff | [SPEC.md](design/SPEC.md), [VISUAL_DIFF.md](design/VISUAL_DIFF.md) |
+| Browser capture / visual checking | Codex ran the app, captured desktop and phone screenshots and compared them with mockups | `18–25`, `34-…`, `36-…`, `37-…`, `38-…`, `39-…` |
 | Demo recording | Recording of the PR #18 behaviour | `11-pr18-demo.webm` |
-| Automation | Nightly Action with automatic issues; weekly scheduled Codex task (TODO) | `29-…`, `29b-…`, `32-…` |
+| Scheduled task | Weekly read-only health check (tests, nightly runs, open issues, draft rules) | `32-scheduled-task.png` |
+| Automation it built | Nightly Action with real-browser check and automatic issues | `29-…`, `29b-…`, `42-…` |
 
 ---
 
 ## 3. Models and reasoning effort
 
-The rule I followed: **the most capable model only where a mistake is expensive, the visual model for anything judged by eye, low effort for routine docs.** The exact model and effort for every session is in [CODEX_LOG.md](CODEX_LOG.md).
+The rule I followed: **the most capable model only where a mistake is expensive, the visual model for anything judged by eye, High effort for multi-file or correctness-critical work, Medium for focused fixes, Low for routine docs and checks.** The exact model and effort for every session is in [CODEX_LOG.md](CODEX_LOG.md).
 
 | Model | Effort | Used for | Why |
 |---|---|---|---|
 | GPT-6.2-Astra (most capable) | High | Architecture plan | Wrong architecture is the most expensive mistake to undo |
-| GPT-6.2-Sol (main coding model) | Medium / High (TODO: check per step in the log) | Engine, adapters, UI, fixes | Strong coding at lower cost; High for the big multi-file redesign and bug fixes with tricky edge cases |
-| GPT-6.1-Terra (visual) | Medium → High | Design spec from mockups; visual reviews; visual diff | Reads images; High for the element-by-element diff |
-| GPT-6-Luna | Low | Docs, scheduled health check | Routine text; no reasoning depth needed |
+| GPT-6.2-Sol (main coding model) | High | Engine and UI builds, the P12 redesign, the four eligibility bugs from the PR #29 review | Multi-file changes and bugs that could tell a student the wrong thing |
+| GPT-6.2-Sol | Medium | Nightly redirect fix (PR #26), P12 declutter round, P13 deploy hardening, private review of PR #31 | Small, well-scoped changes; High would have cost more for no benefit |
+| GPT-6.1-Terra (visual) | Medium → High | Design spec from mockups (Medium); element-by-element visual diff (High) | Reads images; High where every pixel difference had to be measured |
+| GPT-6-Luna | Low | Docs; weekly scheduled health check | Routine text and read-only checks |
 
-**Honest note:** for P1 I picked the legacy GPT-6-Sol by mistake. It is logged as it happened, and GPT-6.2-Sol was used from then on. Some early log rows used a lowercase model name; a correction row records this rather than rewriting history.
+**Honest notes:** for P1 I picked the legacy GPT-6-Sol by mistake; it is logged as it happened. Some early log rows used a lowercase model name, and one session (the Terra visual review) was logged by the agent as GPT-6.2-Sol because it could not see its own model name. Each is corrected by an appended row rather than by rewriting history.
 
 ---
 
@@ -97,7 +106,8 @@ Every PR has a decisions comment (finding → accept / fix / reject with a reaso
 | #23 | P11: live URL and deployment evidence | No major issues |
 | #24 | Automate: nightly checks, Codex skill, Osmania rule pack | No major issues; Osmania values checked by me against the official PDF |
 | #26 | Fix nightly live-site check | Root cause: missing cookie jar → redirect loop; fixed; actions moved to v7 |
-| TODO #… | P12 UI redesign | TODO |
+| #29 | P12: UI redesign | Private review: 4 × P1; GitHub review: 1 × P2 (same as one P1). All fixed with regression tests (one in the engine, separate commit); re-review clean |
+| #31 | P13: deploy hardening and browser-based live check | Both reviews clean; three known limitations accepted and recorded |
 
 ---
 
@@ -115,6 +125,12 @@ Every PR has a decisions comment (finding → accept / fix / reject with a reaso
 | Live-site check failing (redirect loop) | Monitoring would have stayed red | Nightly Action → auto issue #25 → PR #26 |
 | Mixed dark/light theme, invisible labels | Unusable for anyone in dark mode | Me, testing in a real browser |
 | Fonts not found on a normal install | Live site would have crashed after merge | CI deployment smoke test |
+| Sample evaluated against the real date | The demo would have degraded every day for judges | Me, reviewing the build |
+| "Can't recover" shown to compliant students after the cutoff (UI and engine) | A passing student told the minimum was out of reach | Private review + GitHub review (PR #29) |
+| "Show the math" rounded 75.2% and 75.25% to the same value | Hid why the engine failed a student; caused by my own instruction | Private review (PR #29) |
+| Resetting a sample kept the sample date pinned | The student's own data evaluated on the wrong date | Private review (PR #29) |
+| "Try a sample" could overwrite saved data without asking | Data loss | Private review (PR #29) |
+| App briefly out of step with its package during redeploy; nightly check blind to error pages | Visitors could see an error page, and monitoring wouldn't notice | Me, checking the live site after merge → P13 |
 
 ---
 
@@ -122,7 +138,9 @@ Every PR has a decisions comment (finding → accept / fix / reject with a reaso
 
 - Rule values that a policy doesn't state are **labelled placeholders**, never guesses; the app shows "Rules need confirmation" with the list.
 - The app runs on Streamlit's server: data is processed in server memory for the session and is not saved, logged or shared. It is not a browser-only app, and the copy says so.
-- No line chart of attendance over time yet: the engine has no day-by-day timeline, and drawing one would mean inventing points.
+- No line chart of attendance over time: the engine has no day-by-day timeline, and drawing one would mean inventing points. The leave journey shows three traced points instead.
+- The UI matches the mockups closely but not pixel for pixel (content width, some native Streamlit widgets); the accepted differences are listed in PR #29.
+- The nightly browser check confirms the page renders without errors; it does not test a long session's connection, and an unusually slow wake-up can raise a false alarm (accepted in PR #31).
 - Interviews were recorded as a group summary, not per student.
 - Live teacher updates and portal integration are out of scope (see [02_findings.md](02_findings.md)).
 
@@ -139,13 +157,16 @@ Every PR has a decisions comment (finding → accept / fix / reject with a reaso
 | `08-app-sol62.png` | Codex app with GPT-6.2-Sol |
 | `09-github-codex-review.png` | `@codex review` on GitHub |
 | `11-pr18-demo.webm` | Demo recording |
-| `18`–`25` | UI screenshots captured by Codex |
-| `26-live-deployed.png`, `27-live-dashboard.png`, `28-live-phone.jpeg` | Live deployment, desktop and phone |
+| `18`–`25` | v1 UI screenshots captured by Codex |
+| `26-live-deployed.png`, `27-live-dashboard.png`, `28-live-phone.jpeg` | v1 live deployment, desktop and phone |
 | `29-nightly-run.png`, `29b-auto-issue.png` | Nightly run; failure auto-opened issue #25 |
 | `30-codex-asks-q1.png`, `31-codex-asks-q2.png` | Codex asking instead of guessing |
-| `32-scheduled-task.png` | TODO: weekly scheduled Codex task |
+| `32-scheduled-task.png` | Weekly scheduled Codex health check |
 | `33-terra-design-spec.png` | Terra writing the design spec |
 | `34-redesign-local-*.png` | First redesign build, incl. dark-mode check |
-| `35-network-local-only.png` | TODO: no external requests in the Network tab |
+| `35-network-local-only.png` | No external requests in the Network tab |
 | `36-compare-*.png` | Build vs mockup, side by side |
-| `37-terra-current-*.png`, `38-after-*.png` | Visual diff before and after the fixes |
+| `37-terra-current-*.png`, `38-after-*.jpg` | Visual diff before and after the fixes |
+| `39-final-*.png` | Decluttered Overview, both samples, desktop and phone |
+| `40-live-redesign-*.png`, `41-live-phone-*.jpeg` | Redesign live on desktop and phone |
+| `42-nightly-browser-check.png` | Nightly real-browser check passing on the live site |
