@@ -1,8 +1,15 @@
 """Streamlit entry point for Chhutti."""
 
+# ruff: noqa: E402 -- Chhutti imports must follow the checkout path setup.
+import sys
 from pathlib import Path
 
 import streamlit as st
+
+# Streamlit Cloud may reuse an installed wheel across repository updates.
+# Prefer the checkout on every run, without accumulating duplicate path entries.
+source_dir = str(Path(__file__).resolve().parent / "src")
+sys.path[:] = [source_dir, *(path for path in sys.path if path != source_dir)]
 
 from chhutti.engine.calculate import calculate_dashboard
 from chhutti.ui._session import DATE_FORMAT, DATE_INPUT_FORMAT, confirm_sample_replacement

@@ -5,6 +5,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # The stale-install regression uses the pre-PR #29 revision.
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -16,4 +18,15 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/chhutti-deploy"
           "$RUNNER_TEMP/chhutti-deploy/bin/python" -m pip install -r requirements.txt
-          "$RUNNER_TEMP/chhutti-deploy/bin/python" -B -c 'import app'
+          # Exercise installed package resources independently of the checkout.
+          "$RUNNER_TEMP/chhutti-deploy/bin/python" -I -B -c 'from chhutti.ui.theme import apply_theme; apply_theme()'
+          "$RUNNER_TEMP/chhutti-deploy/bin/python" -I -B .github/scripts/check_deployment.py
+      - name: Smoke-test with the pre-PR 29 package still installed
+        run: |
+          previous="$RUNNER_TEMP/chhutti-previous"
+          mkdir "$previous"
+          git archive c18dc10bdcf9b4aed3ead5210f25c61c9fa695d6 -- pyproject.toml src | tar -x -C "$previous"
+          # Keep the deployment dependencies, but replace Chhutti with the stale wheel.
+          "$RUNNER_TEMP/chhutti-deploy/bin/python" -m pip install --force-reinstall --no-deps "$previous"
+          "$RUNNER_TEMP/chhutti-deploy/bin/python" -I -B -c 'from chhutti.ui import _session; assert not hasattr(_session, "confirm_sample_replacement")'
+          "$RUNNER_TEMP/chhutti-deploy/bin/python" -I -B .github/scripts/check_deployment.py
