@@ -21,6 +21,7 @@ from chhutti.ui._session import (
     unknown_snapshot,
     widget_key,
 )
+from chhutti.ui.components import plain_markdown
 
 _WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 _COLUMNS = ["Subject", "Kind", "Weekday", "Start time", "End time", "Periods"]
@@ -34,14 +35,14 @@ def _render_import(state: BackupState | None, rule: RulePack) -> None:
     try:
         preview = preview_timetable(data, state)
     except ValueError as error:
-        st.error(str(error))
+        st.error(plain_markdown(str(error)))
         return
     st.write("Timetable preview")
     for label in (preview.college_label, preview.class_label):
         if label:
             st.text(label)
     st.caption(f"{preview.start_date:{DATE_FORMAT}} to {preview.end_date:{DATE_FORMAT}}")
-    st.caption(f"Exam cutoff · {preview.exam_cutoff_date:{DATE_FORMAT}} · {preview.timezone}")
+    st.text(f"Exam cutoff · {preview.exam_cutoff_date:{DATE_FORMAT}} · {preview.timezone}")
     if preview.holidays:
         st.caption("Holidays · " + ", ".join(day.strftime(DATE_FORMAT) for day in preview.holidays))
     st.dataframe(
@@ -81,7 +82,7 @@ def _render_import(state: BackupState | None, rule: RulePack) -> None:
         try:
             result = apply_timetable(state, data, reset_attendance=reset)
         except ValueError as error:
-            st.error(str(error))
+            st.error(plain_markdown(str(error)))
             return
     updated = result.state
     if updated.snapshot.quality == "unknown":
@@ -211,7 +212,7 @@ def _save_rows(rows: pd.DataFrame, state: BackupState) -> None:
     try:
         timetable = _read_rows(rows, state)
     except ValueError as error:
-        st.error(str(error))
+        st.error(plain_markdown(str(error)))
         return
     applicable = scheduled_record_keys(
         state.semester, timetable, state.rule_pack, (record.date for record in state.records)
@@ -280,7 +281,7 @@ def render_timetable(state: BackupState | None, rule: RulePack | None) -> None:
             try:
                 data = export_timetable(state)
             except ValueError as error:
-                st.error(str(error))
+                st.error(plain_markdown(str(error)))
             else:
                 st.download_button(
                     "Download class timetable",

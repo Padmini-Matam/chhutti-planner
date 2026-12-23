@@ -97,7 +97,8 @@ def test_subject_name_is_escaped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(setup, "local_today", lambda: TODAY)
     rules = load_rule_pack(ROOT / "rule_packs" / "per-subject-example.yaml")
     state = per_subject_sample(rules, TODAY)
-    state.timetable.subjects[0].name = "<script>alert('x')</script>"
+    image = "![x](https://example.com/x.png)"
+    state.timetable.subjects[0].name = "<script>alert('x')</script>\n\n" + image
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20)
     app.session_state["setup_state"] = state
     app.session_state["navigation"] = "Overview"
@@ -107,6 +108,9 @@ def test_subject_name_is_escaped(monkeypatch: pytest.MonkeyPatch) -> None:
     cards = [item.value for item in app.markdown if '<section class="ch-card' in item.value]
     assert any("&lt;script&gt;" in item for item in cards)
     assert all("<script>" not in item for item in cards)
+    assert all(image not in item.value for item in app.markdown)
+    assert all(image not in item.label for item in app.expander)
+    assert any("&#91;x&#93;" in item for item in cards)
 
 
 def test_missing_post_leave_and_recovery_are_not_replaced(monkeypatch: pytest.MonkeyPatch) -> None:

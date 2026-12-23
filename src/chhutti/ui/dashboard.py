@@ -21,7 +21,7 @@ from chhutti.engine.rules import unverified_items
 from chhutti.engine.schedule import Occurrence, ScheduledClassList, expand_schedule
 from chhutti.engine.simulate import recovery_date
 from chhutti.ui._session import DATE_FORMAT, save_state
-from chhutti.ui.components import metric_tile, status_card, subject_card
+from chhutti.ui.components import metric_tile, plain_markdown, status_card, subject_card
 from chhutti.ui.snapshot import class_in_charge_message
 
 _INPUT_LABELS = {
@@ -286,7 +286,7 @@ def show_math(
         )
     )
     key = f"math-{what}-{bucket.bucket_id}" if bucket is not None else f"math-{what}"
-    with st.expander(f"Show the math for {what}", key=key):
+    with st.expander(f"Show the math for {plain_markdown(what)}", key=key):
         if explanation:
             st.write(explanation)
         unit = "classes" if rules.counting.mode == "sessions" else "periods"
@@ -372,7 +372,10 @@ def show_math(
                     )
                 )
         st.table(
-            [{"Input": label, "Value": value} for label, value in rows],
+            [
+                {"Input": plain_markdown(label), "Value": plain_markdown(value)}
+                for label, value in rows
+            ],
             hide_index=True,
             alt=f"Calculation inputs for {what}",
         )
@@ -395,7 +398,10 @@ def show_math(
                     subject = subjects[occurrence.subject_id]
                     periods = occurrence.scheduled_periods
                     unit = "period" if periods == 1 else "periods"
-                    st.write(f"{occurrence.date:{DATE_FORMAT}} · {subject} · {periods} {unit}")
+                    st.write(
+                        f"{occurrence.date:{DATE_FORMAT}} · {plain_markdown(subject)} · "
+                        f"{periods} {unit}"
+                    )
         if items:
             st.write(f"Rule and data source · {items[0].source}")
 
@@ -523,7 +529,7 @@ def render_bucket(
 ) -> None:
     """Display a bucket's result and the traces behind its numbers."""
     if heading is not None:
-        st.write(f"**{heading}**")
+        st.write(f"**{plain_markdown(heading)}**")
     attendance = attendance_text(bucket)
     if subject and bucket.threshold_met is False and not show_failure:
         st.error(attendance)
@@ -533,13 +539,13 @@ def render_bucket(
     if bucket.threshold_met is False:
         failure = _too_low(bucket, subject) if show_failure else ""
         if bucket.in_condonation_band and show_condonation:
-            st.warning(f"{failure} {_condonation(bucket, rules)}".strip())
+            st.warning(plain_markdown(f"{failure} {_condonation(bucket, rules)}".strip()))
         elif failure:
-            st.error(failure)
+            st.error(plain_markdown(failure))
     if bucket.threshold_met and bucket.status != "compliant" and bucket.status_reason:
         st.write(bucket.status_reason.capitalize() + ".")
     if show_action and not cutoff:
-        st.write(_action(bucket, subject, bucket.next_class_skip_count))
+        st.write(plain_markdown(_action(bucket, subject, bucket.next_class_skip_count)))
     provisional = bucket.provisional_next_class_skip_count
     if bucket.od_confirmation_needed and provisional is not None and not cutoff:
         st.write(
@@ -610,11 +616,11 @@ def render_recent_classes(state: BackupState, ledger: LedgerResult) -> None:
             starts = times[item.occurrence_id.rpartition("@")[0]]
             label = f"{item.date:{DATE_FORMAT}} at {starts:%H:%M} · {subjects[item.subject_id]}"
             with st.container(horizontal=True, vertical_alignment="center"):
-                st.write(label)
+                st.write(plain_markdown(label))
                 if st.button(
                     "I missed this",
                     key=f"missed_{state.semester.id}_{item.occurrence_id}",
-                    help=f"Record this class as missed. {label}",
+                    help=f"Record this class as missed. {plain_markdown(label)}",
                 ):
                     _save_recent_classes(state, (item,), "absent")
 
@@ -649,7 +655,9 @@ def render_dashboard(
         subjects=state.timetable.subjects,
     )
     if not sample:
-        st.caption(f"{state.semester.label} · As of {result.evaluated_at:{DATE_FORMAT}}")
+        st.caption(
+            f"{plain_markdown(state.semester.label)} · As of {result.evaluated_at:{DATE_FORMAT}}"
+        )
     if result.overall_status == "unknown" or any(
         bucket.quality == "unknown" or bucket.threshold_met is None for bucket in ordered
     ):
@@ -840,7 +848,7 @@ def render_dashboard(
 
     for warning in result.warnings:
         if not any(warning.startswith(f"{bucket.bucket_id}: ") for bucket in result.buckets):
-            st.warning(warning)
+            st.warning(plain_markdown(warning))
     render_recent_classes(state, ledger)
     if state.snapshot.quality != "exact" or any(bucket.A is None for bucket in result.buckets):
         st.write("**Message for your class in-charge**")

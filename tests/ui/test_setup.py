@@ -1,5 +1,6 @@
 """Exercise the Streamlit setup flow against the real models and adapters."""
 
+import json
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from decimal import Decimal
 from html import escape
@@ -280,6 +281,31 @@ def test_selecting_preset_shows_every_unverified_item(label: str, preset: str) -
     assert any("Not yet confirmed" in item.value for item in app.markdown)
     details = next(item for item in app.expander if item.label == "Rule details")
     assert all(any(escape(item) in line.value for line in details.markdown) for item in expected)
+
+
+def test_imported_timetable_text_is_plain_text() -> None:
+    app = _sample_app()
+    state = app.session_state["setup_state"]
+    marker = "![x](https://example.com/x.png)"
+    shared = json.loads(export_timetable(state, college_label=marker, class_label=marker))
+    shared["timezone"] = marker
+    shared["subjects"][0]["name"] = marker
+    _step(app, "Timetable")
+    next(item for item in app.radio if item.label == "Timetable setup").set_value(
+        "Import a class timetable"
+    ).run()
+    app.file_uploader[0].upload("class.chhutti-timetable.json", json.dumps(shared).encode()).run()
+
+    assert not app.exception
+    assert not any(marker in item.value for item in [*app.markdown, *app.caption])
+    assert sum(marker in item.value for item in app.text) == 3
+    assert marker in app.dataframe[0].value["Subject"].tolist()
+
+    _button(app, "Apply timetable").click().run()
+    app.radio(key="navigation").set_value("Overview").run()
+    assert not app.exception
+    assert not any(marker in item.value for item in [*app.markdown, *app.caption])
+    assert not any(marker in item.label for item in app.expander)
 
 
 def test_timetable_for_new_semester_requires_reset_confirmation() -> None:
