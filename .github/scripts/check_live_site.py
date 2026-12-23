@@ -14,23 +14,37 @@ def check_site(url: str) -> None:
             response = page.goto(url, wait_until="domcontentloaded", timeout=60_000)
             assert response is not None and response.ok, response
 
-            headline = page.get_by_role(
+            # Community Cloud embeds the app in its own iframe. Local Streamlit
+            # serves the same UI directly, so support either entry point.
+            app_frame = page.locator('iframe[title="streamlitApp"]')
+            direct_app = page.get_by_test_id("stApp")
+            wake_name = re.compile("get this app back up", re.I)
+            outer_wake = page.get_by_role("button", name=wake_name)
+            app_frame.or_(direct_app).or_(outer_wake).first.wait_for(
+                state="visible", timeout=180_000
+            )
+            if outer_wake.is_visible():
+                outer_wake.click()
+                app_frame.or_(direct_app).first.wait_for(state="visible", timeout=180_000)
+            app = app_frame.content_frame if app_frame.is_visible() else page
+
+            headline = app.get_by_role(
                 "heading", name="Can I take leave without falling short?", exact=True
             )
             # Welcome has no Streamlit alerts. Include both alert and exception
             # variants, including the redacted Cloud error element.
-            errors = page.locator(
+            errors = app.locator(
                 '[data-testid="stException"], [data-testid="stAlert"], '
                 '[data-testid="stAlertContentError"]'
             )
-            wake = page.get_by_role("button", name=re.compile("get this app back up", re.I))
+            wake = app.get_by_role("button", name=wake_name)
             headline.or_(errors).or_(wake).first.wait_for(state="visible", timeout=180_000)
             if wake.is_visible():
                 wake.click()
                 headline.or_(errors).first.wait_for(state="visible", timeout=180_000)
 
             expect(errors).to_have_count(0)
-            expect(page.get_by_test_id("stApp")).to_have_attribute(
+            expect(app.get_by_test_id("stApp")).to_have_attribute(
                 "data-test-script-state", "notRunning", timeout=60_000
             )
             expect(headline).to_be_visible()
