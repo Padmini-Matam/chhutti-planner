@@ -15,8 +15,6 @@ Live app [chhutti.streamlit.app](https://chhutti.streamlit.app/)
 
 ![Chhutti Overview on desktop](docs/evidence/40-live-redesign-overview.png)
 
-![Chhutti Overview on a phone](docs/evidence/41-live-phone-overview.jpeg)
-
 [77-second captioned demo](docs/evidence/43-demo.mp4)
 
 ## Try it
