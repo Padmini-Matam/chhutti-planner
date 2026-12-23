@@ -23,6 +23,13 @@ def main() -> None:
     assert loaded is not None and loaded.origin is not None
     assert Path(loaded.origin).resolve() == root / "src" / "chhutti" / "__init__.py"
 
+    from chhutti.adapters.timetable_upload import parse_timetable_rows, timetable_template
+
+    excel = parse_timetable_rows("template.xlsx", timetable_template(".xlsx"))
+    csv = parse_timetable_rows("template.csv", timetable_template(".csv"))
+    assert excel == csv
+    assert excel[1] == ("Programming Lab", "lab", "Thursday", "14:00", "17:00", 3)
+
 
 if __name__ == "__main__":
     main()

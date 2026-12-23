@@ -10,6 +10,14 @@ from pydantic import ValidationError
 
 from chhutti.adapters.json_files import BackupState, scheduled_record_keys
 from chhutti.adapters.timetable_share import apply_timetable, export_timetable, preview_timetable
+from chhutti.adapters.timetable_upload import (
+    COLUMNS,
+    WEEKDAYS,
+    SpreadsheetValidationError,
+    parse_timetable_rows,
+    timetable_template,
+    worksheet_names,
+)
 from chhutti.engine.models import AttendanceRecord, RulePack, Semester, Slot, Subject, Timetable
 from chhutti.engine.schedule import expand_schedule, last_counted_day
 from chhutti.ui._session import (
@@ -18,6 +26,7 @@ from chhutti.ui._session import (
     empty_state,
     finish_setup_step,
     json_upload,
+    limited_upload,
     mark_setup_dirty,
     save_state,
     unknown_snapshot,
@@ -25,8 +34,19 @@ from chhutti.ui._session import (
 )
 from chhutti.ui.components import plain_markdown
 
-_WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-_COLUMNS = ["Subject", "Kind", "Weekday", "Start time", "End time", "Periods"]
+_WEEKDAYS = list(WEEKDAYS)
+_COLUMNS = list(COLUMNS)
+
+
+def _confirm_replacement(state: BackupState | None, fingerprint: str) -> bool:
+    if not state or not state.timetable.subjects:
+        return True
+    st.warning(
+        "This will replace your saved timetable. Entries that no longer match may be removed."
+    )
+    return st.checkbox(
+        "Replace my existing timetable", key=widget_key("timetable", f"replace_{fingerprint}")
+    )
 
 
 def _render_import(state: BackupState | None, rule: RulePack, *, advance: bool) -> None:
@@ -64,17 +84,24 @@ def _render_import(state: BackupState | None, rule: RulePack, *, advance: bool) 
         hide_index=True,
         alt="Subjects and weekly periods in the imported timetable",
     )
+    fingerprint = sha256(data).hexdigest()
+    replace = _confirm_replacement(state, fingerprint)
     reset = False
     if preview.warning:
         st.warning(preview.warning)
         reset = st.checkbox(
-            "Reset my attendance", key=widget_key("timetable", sha256(data).hexdigest())
+            "Reset my attendance", key=widget_key("timetable", f"reset_{fingerprint}")
         )
-    apply_clicked = st.button("Apply timetable", disabled=bool(preview.warning and not reset))
+    apply_clicked = st.button(
+        "Apply timetable", disabled=not replace or bool(preview.warning and not reset)
+    )
     if not (apply_clicked or advance):
         return
     if preview.warning and not reset:
         st.error("Select Reset my attendance before importing this timetable.")
+        return
+    if not replace:
+        st.error("Confirm replacement of your existing timetable before importing.")
         return
     if state is None:
         semester = Semester(
@@ -150,7 +177,9 @@ def _editor_rows(timetable: Timetable) -> pd.DataFrame:
     ).astype(dict.fromkeys(_COLUMNS[:-1], "string") | {"Periods": "Int64"})
 
 
-def _read_rows(rows: pd.DataFrame, state: BackupState) -> Timetable:
+def _read_rows(
+    rows: pd.DataFrame, state: BackupState, *, preserve_unused_subjects: bool = True
+) -> Timetable:
     timetable = state.timetable
     counting = state.rule_pack.counting
     existing_subjects = {(subject.name, subject.kind): subject for subject in timetable.subjects}
@@ -162,7 +191,8 @@ def _read_rows(rows: pd.DataFrame, state: BackupState) -> Timetable:
     subjects = {
         subject.id: subject
         for subject in timetable.subjects
-        if subject.id in extra_subjects or subject.id not in previous_slot_subjects
+        if subject.id in extra_subjects
+        or (preserve_unused_subjects and subject.id not in previous_slot_subjects)
     }
     slots = []
     slot_keys = set()
@@ -222,9 +252,11 @@ def _read_rows(rows: pd.DataFrame, state: BackupState) -> Timetable:
         ) from error
 
 
-def _save_rows(rows: pd.DataFrame, state: BackupState, *, advance: bool = False) -> None:
+def _save_rows(
+    rows: pd.DataFrame, state: BackupState, *, advance: bool = False, uploaded: bool = False
+) -> None:
     try:
-        timetable = _read_rows(rows, state)
+        timetable = _read_rows(rows, state, preserve_unused_subjects=not uploaded)
     except ValueError as error:
         st.error(plain_markdown(str(error)))
         return
@@ -250,7 +282,7 @@ def _save_rows(rows: pd.DataFrame, state: BackupState, *, advance: bool = False)
         )
     save_state(
         state.model_copy(update={"timetable": timetable, "snapshot": snapshot, "records": records}),
-        "Timetable saved.",
+        "Timetable imported." if uploaded else "Timetable saved.",
         "timetable",
         "snapshot",
         "cancellations",
@@ -258,6 +290,108 @@ def _save_rows(rows: pd.DataFrame, state: BackupState, *, advance: bool = False)
         setup_saved=True,
         advance=advance,
     )
+
+
+def _render_spreadsheet(state: BackupState | None, *, advance: bool) -> None:
+    st.subheader("Upload an Excel or CSV timetable")
+    st.caption(
+        "Download a template, replace the examples with your classes and keep the headers. "
+        "Use full weekday names, theory or lab, 24-hour HH:MM times and a positive whole "
+        "number of periods per class (including labs)."
+    )
+    with st.container(horizontal=True):
+        st.download_button(
+            "Download template (.xlsx)",
+            timetable_template(".xlsx"),
+            file_name="timetable-template.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            on_click="ignore",
+        )
+        st.download_button(
+            "Download template (.csv)",
+            timetable_template(".csv"),
+            file_name="timetable-template.csv",
+            mime="text/csv",
+            on_click="ignore",
+        )
+    if state is None:
+        (st.error if advance else st.info)(
+            "Save your semester dates before uploading your timetable."
+        )
+        return
+    uploaded = limited_upload(
+        "Upload timetable (.xlsx or .csv)", "timetable", field="spreadsheet", types=["xlsx", "csv"]
+    )
+    if uploaded is None:
+        if advance:
+            if state.timetable.subjects:
+                finish_setup_step(advance=True)
+                st.rerun()
+            st.error("Upload a timetable or enter your classes first.")
+        return
+    data = uploaded.getvalue()
+    fingerprint = sha256(data).hexdigest()
+    try:
+        names = worksheet_names(uploaded.name, data)
+        sheet = None
+        if len(names) > 1:
+            sheet = st.selectbox(
+                "Worksheet",
+                names,
+                index=names.index("Timetable") if "Timetable" in names else 0,
+                key=widget_key("timetable", f"sheet_{fingerprint}"),
+                on_change=mark_setup_dirty,
+            )
+        parsed = parse_timetable_rows(uploaded.name, data, sheet_name=sheet)
+    except SpreadsheetValidationError as error:
+        st.error("Fix these timetable problems and upload the corrected file.")
+        for issue in error.issues:
+            st.text(issue)
+        return
+    except ValueError as error:
+        st.error("Unable to import this timetable.")
+        st.text(str(error))
+        return
+
+    fingerprint = sha256(data + (sheet or "").encode("utf-8")).hexdigest()
+    rows = pd.DataFrame(parsed, columns=_COLUMNS)
+    st.subheader("Timetable preview")
+    for day in _WEEKDAYS:
+        classes = rows.loc[rows["Weekday"] == day].drop(columns="Weekday")
+        if not classes.empty:
+            st.write(day)
+            st.dataframe(classes.sort_values("Start time"), hide_index=True, alt=f"{day} classes")
+    replace = _confirm_replacement(state, fingerprint)
+    uploaded_subjects = {(row[0], row[1]) for row in parsed}
+    subjects = {subject.id: subject for subject in state.timetable.subjects}
+    extra_rows = [
+        {
+            "Subject": subjects[extra.subject_id].name,
+            "Kind": subjects[extra.subject_id].kind,
+            "Date": extra.date.strftime(DATE_FORMAT),
+            "Start time": extra.start_time.isoformat(),
+            "Periods": extra.periods,
+        }
+        for extra in state.timetable.extra_sessions
+        if (subjects[extra.subject_id].name, subjects[extra.subject_id].kind)
+        not in uploaded_subjects
+    ]
+    keep_extra = True
+    if extra_rows:
+        st.warning(
+            "These extra classes belong to subjects missing from your uploaded weekly timetable."
+        )
+        st.dataframe(extra_rows, hide_index=True, alt="Extra classes and their subjects to keep")
+        keep_extra = st.checkbox(
+            "Keep these extra classes and their subjects",
+            key=widget_key("timetable", f"extra_{fingerprint}"),
+        )
+    confirmed = replace and keep_extra
+    clicked = st.button("Use this timetable", disabled=not confirmed)
+    if clicked and confirmed:
+        _save_rows(rows, state, uploaded=True)
+    elif clicked or advance:
+        st.error("Review the preview and select Use this timetable before moving on.")
 
 
 def _render_add_class() -> tuple[pd.DataFrame | None, bool]:
@@ -322,8 +456,8 @@ def render_timetable(
             st.caption("Save your classes to download the timetable for your classmates.")
         method = st.radio(
             "Timetable setup",
-            ["Import a class timetable", "Enter or edit classes"],
-            index=1,
+            ["Import a class timetable", "Upload Excel or CSV", "Enter or edit classes"],
+            index=2,
             key=widget_key("timetable", "method"),
             disabled=bool(st.session_state.get("setup_dirty")),
         )
@@ -332,6 +466,8 @@ def render_timetable(
         return
     if method == "Import a class timetable":
         _render_import(state, rule, advance=advance)
+    elif method == "Upload Excel or CSV":
+        _render_spreadsheet(state, advance=advance)
     elif state:
         pending_row, add_clicked = _render_add_class()
         st.subheader("Review and edit classes")

@@ -103,14 +103,26 @@ def finish_setup_step(*, advance: bool = False, complete: bool = True) -> None:
 
 def json_upload(label: str, section: str) -> UploadedFile | None:
     """Display the JSON limit enforced by the adapters."""
-    with st.container(key=f"{section}-json-upload"):
+    return limited_upload(label, section, field="upload", types=["json"])
+
+
+def limited_upload(
+    label: str, section: str, *, field: str, types: list[str]
+) -> UploadedFile | None:
+    """Display the 256 KB limit enforced by the file adapters."""
+    container = f"{section}-{field}-limited-upload"
+    with st.container(key=container):
         # Streamlit's upload limit is integer MB. The adapters enforce 256 KB.
         st.html(
-            f"<style>.st-key-{section}-json-upload "
+            f"<style>.st-key-{container} "
             "[data-testid='stFileUploaderDropzoneInstructions'] {display: none;}</style>"
         )
         uploaded = st.file_uploader(
-            label, type="json", key=widget_key(section, "upload"), on_change=mark_setup_dirty
+            label,
+            type=types,
+            key=widget_key(section, field),
+            on_change=mark_setup_dirty,
+            max_upload_size=1,
         )
         st.write("Max 256 KB")
     return uploaded

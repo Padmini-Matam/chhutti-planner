@@ -2,5 +2,6 @@ streamlit==1.68.0
 pydantic==2.14.4
 PyYAML==6.0.4
 icalendar==7.3.3
+openpyxl==3.1.5
 # Keep the normal wheel install for packaging validation. app.py imports the checkout.
 .
