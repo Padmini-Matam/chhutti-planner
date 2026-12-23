@@ -1,5 +1,6 @@
 """Exercise the Streamlit setup flow against the real models and adapters."""
 
+import json
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from decimal import Decimal
 from html import escape
@@ -60,13 +61,19 @@ def _sample_app() -> AppTest:
     return app.radio(key="navigation").set_value("Setup").run()
 
 
+def _step(app: AppTest, step: str) -> AppTest:
+    return app.radio(key="setup_step").set_value(step).run()
+
+
 def _restore(app: AppTest, state: BackupState) -> None:
+    _step(app, "Backup")
     upload = next(widget for widget in app.file_uploader if widget.label == "Load my backup")
     upload.upload("my.chhutti-backup.json", export_backup(state)).run()
     _button(app, "Restore backup").click().run()
 
 
 def _snapshot_quality(app: AppTest, label: str) -> None:
+    _step(app, "Starting attendance")
     next(item for item in app.radio if item.label.startswith("What do you know")).set_value(
         label
     ).run()
@@ -77,22 +84,235 @@ def test_setup_app_starts_without_errors() -> None:
 
     assert not app.exception
     assert not app.error
-    assert any(
-        (
-            "Your data is processed temporarily in server memory during this session and is never "
-            "saved, logged or shared."
-        )
-        in item.value
-        for item in app.markdown
+    notice = (
+        "Nothing is saved on the server. To continue later, download your backup and load it "
+        "next time. You can change anything in Setup at any time."
     )
-    assert [header.value for header in app.header] == [
-        "Setup",
-        "1. Rules",
-        "2. Semester",
-        "3. Timetable",
-        "4. Starting attendance",
-        "5. Cancellations",
+    assert any(
+        notice in item.value and "No name or account needed" in item.value for item in app.caption
+    )
+    assert any(
+        notice in item.value and "No name or account needed" in item.value for item in app.markdown
+    )
+    assert [header.value for header in app.header] == ["Setup", "1. Rules"]
+
+
+def test_setup_steps_next_back_and_done() -> None:
+    app = _app()
+    steps = ["Rules", "Semester", "Timetable", "Starting attendance", "Cancellations", "Backup"]
+    assert _button(app, "Back").proto.disabled
+    for index, step in enumerate(steps):
+        assert app.radio(key="setup_step").value == step
+        assert f"{index + 1}. {step}" in [item.value for item in app.header]
+        assert all(
+            f"✓ {previous}" in app.radio(key="setup_step").options for previous in steps[:index]
+        )
+        if step == "Semester":
+            for widget, value in zip(
+                app.date_input,
+                [
+                    _TODAY - timedelta(days=30),
+                    _TODAY + timedelta(days=30),
+                    _TODAY + timedelta(days=25),
+                ],
+                strict=True,
+            ):
+                widget.set_value(value)
+        elif step == "Timetable":
+            next(widget for widget in app.text_input if widget.label == "Subject").set_value(
+                "Maths"
+            )
+            for widget, value in zip(app.time_input, [time(9), time(10)], strict=True):
+                widget.set_value(value)
+        if index < len(steps) - 1:
+            _button(app, "Next").click().run()
+        assert not app.exception
+    for step in reversed(steps[:-1]):
+        _button(app, "Back").click().run()
+        assert app.radio(key="setup_step").value == step
+        assert not app.exception
+    _step(app, "Backup")
+    _button(app, "Done").click().run()
+    assert app.session_state["route"] == "Overview"
+
+
+def test_timetable_choice_and_welcome_copy() -> None:
+    app = AppTest.from_file(str(_PROJECT / "app.py"), default_timeout=20).run()
+    welcome = " ".join(item.value for item in app.markdown)
+    assert "Works with your college's own rules" in welcome
+    assert "choose My college's rules" in welcome
+    assert "Set up once per class — classmates can import your timetable." in welcome
+    assert "No name or account needed" in welcome
+    _button(app, "Set up my semester").click().run()
+    _step(app, "Timetable")
+    text = " ".join(item.value for item in app.markdown)
+    assert "Has a classmate already set up your class timetable? Import it" in text
+    assert "Set it up once and share it with your class" in text
+    method = next(item for item in app.radio if item.label == "Timetable setup")
+    method.set_value("Import a class timetable").run()
+    assert any(item.label == "Import a .chhutti-timetable.json file" for item in app.file_uploader)
+    assert not app.exception
+    _step(app, "Backup")
+    assert any(item.label == "Download my backup" for item in app.download_button)
+    assert any(item.label == "Load my backup" for item in app.file_uploader)
+
+
+def test_incomplete_custom_rules_block_next_and_step_jumps() -> None:
+    app = _app()
+    _selectbox(app, "College rules").select("My college's rules").run()
+    app.text_input[0].set_value("invalid")
+    _button(app, "Next").click().run()
+    assert app.radio(key="setup_step").value == "Rules"
+    assert app.error
+    assert "✓ Rules" not in app.radio(key="setup_step").options
+    _step(app, "Timetable")
+    assert app.radio(key="setup_step").value == "Rules"
+    assert any("Discard unsaved changes?" in item.value for item in app.warning)
+    _button(app, "Keep editing").click().run()
+    assert _selectbox(app, "College rules").value == "My college's rules"
+    assert app.text_input[0].value == "invalid"
+    assert not app.exception
+
+
+def test_next_saves_custom_rules_and_retains_them_on_back() -> None:
+    app = _app()
+    _selectbox(app, "College rules").select("My college's rules").run()
+    app.text_input[0].set_value("82.5")
+    app.number_input[0].set_value(5)
+    _button(app, "Next").click().run()
+
+    assert app.radio(key="setup_step").value == "Semester"
+    assert app.session_state["setup_draft_rule"].thresholds.aggregate_pct == Decimal("82.5")
+    assert app.session_state["setup_draft_rule"].counting.default_lab_periods == 5
+    assert "✓ Rules" in app.radio(key="setup_step").options
+    _button(app, "Back").click().run()
+    assert app.text_input[0].value == "82.5"
+    assert app.number_input[0].value == 5
+
+
+def test_invalid_semester_blocks_next_and_navigation_requires_discard() -> None:
+    app = _app()
+    _button(app, "Next").click().run()
+    dates = [date(2026, 7, 1), date(2026, 12, 31), date(2026, 12, 15)]
+    for widget, value in zip(app.date_input, dates, strict=True):
+        widget.set_value(value)
+    app.text_area[0].set_value("invalid holiday")
+    _button(app, "Next").click().run()
+
+    assert app.radio(key="setup_step").value == "Semester"
+    assert app.error
+    assert "✓ Semester" not in app.radio(key="setup_step").options
+    assert "setup_state" not in app.session_state
+    _button(app, "Back").click().run()
+    assert app.radio(key="setup_step").value == "Semester"
+    assert any("Discard unsaved changes?" in item.value for item in app.warning)
+    _button(app, "Keep editing").click().run()
+    assert [widget.value for widget in app.date_input] == dates
+    assert app.text_area[0].value == "invalid holiday"
+    _step(app, "Backup")
+    assert app.radio(key="setup_step").value == "Semester"
+    _button(app, "Discard unsaved changes").click().run()
+    assert app.radio(key="setup_step").value == "Backup"
+    _step(app, "Semester")
+    assert all(widget.value is None for widget in app.date_input)
+
+
+def test_next_saves_attendance_before_overview_can_use_it() -> None:
+    app = _sample_app()
+    _step(app, "Starting attendance")
+    before = app.session_state["setup_state"]
+    next(widget for widget in app.number_input if widget.label == "Attended").set_value(12)
+    next(widget for widget in app.number_input if widget.label == "Total counted").set_value(30)
+    _button(app, "Next").click().run()
+
+    assert app.radio(key="setup_step").value == "Cancellations"
+    assert "✓ Starting attendance" in app.radio(key="setup_step").options
+    saved = app.session_state["setup_state"].snapshot
+    assert saved != before.snapshot
+    assert saved.buckets[0].attended_periods == 12
+    assert saved.buckets[0].counted_periods == 30
+    _button(app, "Back").click().run()
+    next(widget for widget in app.number_input if widget.label == "Attended").set_value(10)
+    app.radio(key="navigation").set_value("Overview").run()
+    assert app.session_state["route"] == "Setup"
+    assert "✓ Starting attendance" not in app.radio(key="setup_step").options
+    assert any("Discard unsaved changes?" in item.value for item in app.warning)
+    assert app.session_state["setup_state"].snapshot == saved
+    _button(app, "Keep editing").click().run()
+    _button(app, "Next").click().run()
+    assert app.session_state["setup_state"].snapshot.buckets[0].attended_periods == 10
+
+
+def test_next_rejects_invalid_attendance_and_preserves_pending_values() -> None:
+    app = _sample_app()
+    _step(app, "Starting attendance")
+    before = app.session_state["setup_state"]
+    attended = next(widget for widget in app.number_input if widget.label == "Attended")
+    attended.set_value(100)
+    _button(app, "Next").click().run()
+
+    assert app.radio(key="setup_step").value == "Starting attendance"
+    assert any("Attended cannot be greater" in item.value for item in app.error)
+    assert app.session_state["setup_state"] == before
+    _step(app, "Backup")
+    assert app.radio(key="setup_step").value == "Starting attendance"
+    _button(app, "Keep editing").click().run()
+    assert next(widget for widget in app.number_input if widget.label == "Attended").value == 100
+
+
+def test_next_applies_import_and_requires_semester_reset() -> None:
+    app = _sample_app()
+    before = app.session_state["setup_state"]
+    shared_state = stanley_sample(before.rule_pack, _TODAY + timedelta(days=90))
+    share = export_timetable(shared_state, semester_id="new-semester")
+    _step(app, "Timetable")
+    next(item for item in app.radio if item.label == "Timetable setup").set_value(
+        "Import a class timetable"
+    ).run()
+    app.file_uploader[0].upload("class.chhutti-timetable.json", share).run()
+    _button(app, "Next").click().run()
+    assert app.radio(key="setup_step").value == "Timetable"
+    assert app.error
+    assert app.session_state["setup_state"] == before
+    _checkbox(app, "Reset my attendance").check().run()
+    _button(app, "Next").click().run()
+    assert app.radio(key="setup_step").value == "Starting attendance"
+    assert "✓ Timetable" in app.radio(key="setup_step").options
+    assert app.session_state["setup_state"].semester.id == "new-semester"
+    assert app.session_state["setup_state"].snapshot.quality == "unknown"
+
+
+def test_next_saves_edited_timetable_rows() -> None:
+    app = _sample_app()
+    _step(app, "Timetable")
+    generation = app.session_state["generation_timetable"]
+    app.session_state[f"timetable_{generation}_editor"] = {
+        "edited_rows": {"0": {"Subject": "New subject"}},
+        "deleted_rows": [],
+        "added_rows": [],
+    }
+    _button(app, "Next").click().run()
+    assert app.radio(key="setup_step").value == "Starting attendance"
+    assert "✓ Timetable" in app.radio(key="setup_step").options
+    assert "New subject" in [
+        item.name for item in app.session_state["setup_state"].timetable.subjects
     ]
+
+
+def test_done_requires_discard_or_explicit_restore_of_pending_backup() -> None:
+    app = _sample_app()
+    before = app.session_state["setup_state"]
+    _step(app, "Backup")
+    app.file_uploader[0].upload("my.chhutti-backup.json", export_backup(before)).run()
+    _button(app, "Done").click().run()
+
+    assert app.session_state["route"] == "Setup"
+    assert app.radio(key="setup_step").value == "Backup"
+    assert any("Discard unsaved changes?" in item.value for item in app.warning)
+    assert app.session_state["setup_state"] == before
+    _button(app, "Discard unsaved changes").click().run()
+    assert app.session_state["route"] == "Overview"
+    assert app.session_state["setup_state"] == before
 
 
 def test_sample_loads_into_only_the_current_session() -> None:
@@ -105,6 +325,7 @@ def test_sample_loads_into_only_the_current_session() -> None:
     assert state.timetable.slots
     assert state.snapshot.quality == "exact"
     assert {date(2026, 12, 25), date(2027, 1, 1)} <= set(state.semester.holidays)
+    _step(app, "Semester")
     assert all(widget.proto.format == "DD/MM/YYYY" for widget in app.date_input)
     assert "25/12/2026\n01/01/2027" in app.text_area[0].value
     assert "setup_state" not in _app().session_state
@@ -112,6 +333,7 @@ def test_sample_loads_into_only_the_current_session() -> None:
 
 def test_loading_sample_over_existing_semester_requires_confirmation() -> None:
     app = _sample_app()
+    _step(app, "Cancellations")
     _button(app, "Mark as cancelled").click().run()
     before = app.session_state["setup_state"]
     assert before.records
@@ -177,8 +399,11 @@ def test_personal_backup_is_only_built_on_request_and_cleared(
 
     monkeypatch.setattr(setup, "export_backup", track_export)
     app = _sample_app()
+    _step(app, "Backup")
     assert not exported
-    assert "Download my backup" not in [widget.label for widget in app.download_button]
+    assert next(
+        widget for widget in app.download_button if widget.label == "Download my backup"
+    ).proto.disabled
     assert "prepared_backup" not in app.session_state
 
     _button(app, "Prepare my backup").click().run()
@@ -187,18 +412,27 @@ def test_personal_backup_is_only_built_on_request_and_cleared(
     download = next(
         widget for widget in app.download_button if widget.label == "Download my backup"
     )
+    assert not download.proto.disabled
     download.click().run()
     assert not app.exception
     assert len(exported) == 1
     assert "prepared_backup" not in app.session_state
-    assert "Download my backup" not in [widget.label for widget in app.download_button]
+    assert next(
+        widget for widget in app.download_button if widget.label == "Download my backup"
+    ).proto.disabled
 
     _button(app, "Prepare my backup").click().run()
     _snapshot_quality(app, "Roughly")
+    _step(app, "Backup")
+    assert app.radio(key="setup_step").value == "Starting attendance"
+    _button(app, "Discard unsaved changes").click().run()
+    assert app.radio(key="setup_step").value == "Backup"
     assert not app.exception
     assert len(exported) == 2
     assert "prepared_backup" not in app.session_state
-    assert "Download my backup" not in [widget.label for widget in app.download_button]
+    assert next(
+        widget for widget in app.download_button if widget.label == "Download my backup"
+    ).proto.disabled
 
 
 @pytest.mark.parametrize(
@@ -216,11 +450,38 @@ def test_selecting_preset_shows_every_unverified_item(label: str, preset: str) -
     assert all(any(escape(item) in line.value for line in details.markdown) for item in expected)
 
 
+def test_imported_timetable_text_is_plain_text() -> None:
+    app = _sample_app()
+    state = app.session_state["setup_state"]
+    marker = "![x](https://example.com/x.png)"
+    shared = json.loads(export_timetable(state, college_label=marker, class_label=marker))
+    shared["timezone"] = marker
+    shared["subjects"][0]["name"] = marker
+    _step(app, "Timetable")
+    next(item for item in app.radio if item.label == "Timetable setup").set_value(
+        "Import a class timetable"
+    ).run()
+    app.file_uploader[0].upload("class.chhutti-timetable.json", json.dumps(shared).encode()).run()
+
+    assert not app.exception
+    assert not any(marker in item.value for item in [*app.markdown, *app.caption])
+    assert sum(marker in item.value for item in app.text) == 3
+    assert marker in app.dataframe[0].value["Subject"].tolist()
+
+    _button(app, "Apply timetable").click().run()
+    app.radio(key="navigation").set_value("Overview").run()
+    assert not app.exception
+    assert not any(marker in item.value for item in [*app.markdown, *app.caption])
+    assert not any(marker in item.label for item in app.expander)
+
+
 def test_timetable_for_new_semester_requires_reset_confirmation() -> None:
     app = _sample_app()
     before = app.session_state["setup_state"]
     shared_state = stanley_sample(before.rule_pack, before.semester.end_date + timedelta(days=90))
     share = export_timetable(shared_state, semester_id="next-semester")
+    _step(app, "Timetable")
+    assert any(widget.label == "Download class timetable" for widget in app.download_button)
     next(item for item in app.radio if item.label == "Timetable setup").set_value(
         "Import a class timetable"
     ).run()
@@ -248,8 +509,10 @@ def test_timetable_for_new_semester_requires_reset_confirmation() -> None:
 @pytest.mark.parametrize("new_start", [date(2026, 11, 1), date(2026, 12, 12)])
 def test_manual_semester_date_changes_require_attendance_reset(new_start: date) -> None:
     app = _sample_app()
+    _step(app, "Cancellations")
     _button(app, "Mark as cancelled").click().run()
     before = app.session_state["setup_state"]
+    _step(app, "Semester")
     _date_input(app, "Start date").set_value(new_start)
     _button(app, "Save semester").click().run()
 
@@ -271,6 +534,7 @@ def test_manual_semester_date_changes_require_attendance_reset(new_start: date) 
 def test_holiday_only_edit_keeps_snapshot_without_reset_confirmation() -> None:
     app = _sample_app()
     before = app.session_state["setup_state"]
+    _step(app, "Semester")
     app.text_area[0].set_value("25/12/2026\n01/01/2027")
     _button(app, "Save semester").click().run()
 
@@ -284,6 +548,7 @@ def test_holiday_only_edit_keeps_snapshot_without_reset_confirmation() -> None:
 def test_invalid_snapshot_leaves_saved_state_intact() -> None:
     app = _sample_app()
     before = app.session_state["setup_state"]
+    _step(app, "Starting attendance")
     next(widget for widget in app.number_input if widget.label == "Attended").set_value(40)
     next(widget for widget in app.number_input if widget.label == "Total counted").set_value(30)
     _button(app, "Save attendance snapshot").click().run()
@@ -317,6 +582,7 @@ def test_snapshot_date_is_bounded_by_today_and_counted_cutoff(
     )
     app = _app()
     _restore(app, before)
+    _step(app, "Starting attendance")
     _date_input(app, "Attendance as of").set_value(latest + timedelta(days=1))
     _button(app, "Save attendance snapshot").click().run()
 
@@ -337,11 +603,13 @@ def test_custom_rules_and_manual_lab_row_use_the_configured_default() -> None:
     app.text_input[0].set_value("76.25")
     app.number_input[0].set_value(4)
     _button(app, "Use my college's rules").click().run()
+    _button(app, "Next").click().run()
     for widget, value in zip(
         app.date_input, [date(2026, 7, 1), date(2026, 12, 31), date(2026, 12, 15)], strict=True
     ):
         widget.set_value(value)
     _button(app, "Save semester").click().run()
+    _button(app, "Next").click().run()
     # AppTest does not expose editable cells, so supply the table widget's edit state.
     editor_key = f"timetable_{app.session_state['generation_timetable']}_editor"
     app.session_state[editor_key] = {
@@ -500,6 +768,7 @@ def test_cancellation_cannot_overwrite_an_existing_attendance_record() -> None:
     before = sample.model_copy(update={"records": [record]})
     app = _app()
     _restore(app, before)
+    _step(app, "Cancellations")
 
     assert not app.exception
     assert _selectbox(app, "Upcoming class").value == selected.occurrence_id
@@ -511,6 +780,7 @@ def test_cancellation_cannot_overwrite_an_existing_attendance_record() -> None:
 
 def test_cancellation_survives_backup_and_can_be_unmarked() -> None:
     app = _sample_app()
+    _step(app, "Cancellations")
     _button(app, "Mark as cancelled").click().run()
     cancelled = app.session_state["setup_state"]
     assert cancelled.records[0].status == "cancelled"
@@ -520,6 +790,7 @@ def test_cancellation_survives_backup_and_can_be_unmarked() -> None:
     assert not restored.exception
     assert restored.session_state["setup_state"] == cancelled
 
+    _step(restored, "Cancellations")
     _button(restored, "Unmark cancellation").click().run()
     assert not restored.exception
     assert restored.session_state["setup_state"].records == []
@@ -527,6 +798,7 @@ def test_cancellation_survives_backup_and_can_be_unmarked() -> None:
 
 def test_add_a_class_form_saves_a_row_for_review_and_editing() -> None:
     app = _sample_app()
+    _step(app, "Timetable")
     next(widget for widget in app.text_input if widget.label == "Subject").set_value("Physics Lab")
     _selectbox(app, "Kind").select("lab")
     _selectbox(app, "Weekday").select("Friday")

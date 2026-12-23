@@ -96,6 +96,7 @@ def test_reset_sample_semester_clears_sample_date_and_override(
     ).run()
     before = app.session_state["setup_state"]
     app.radio(key="navigation").set_value("Setup").run()
+    app.radio(key="setup_step").set_value("Semester").run()
     next(item for item in app.date_input if item.label == "Start date").set_value(
         before.semester.start_date + timedelta(days=1)
     )
@@ -117,6 +118,7 @@ def test_personal_snapshot_replaces_sample_date(monkeypatch: pytest.MonkeyPatch)
     next(button for button in app.button if button.label == "Try a sample").click().run()
     next(item for item in app.checkbox if item.label == "Use a different as-of date").check().run()
     app.radio(key="navigation").set_value("Setup").run()
+    app.radio(key="setup_step").set_value("Starting attendance").run()
     next(item for item in app.date_input if item.label == "Attendance as of").set_value(
         date(2026, 12, 15)
     )

@@ -12,6 +12,8 @@ from chhutti.engine.schedule import last_counted_day, validate_snapshot_date
 from chhutti.ui._session import (
     DATE_FORMAT,
     DATE_INPUT_FORMAT,
+    finish_setup_step,
+    mark_setup_dirty,
     save_state,
     validation_message,
     widget_key,
@@ -33,12 +35,16 @@ def _range_values(
         min_value=0,
         value=previous.minimum if previous else None,
         key=f"{key}_min",
+        on_change=mark_setup_dirty,
+        persist_state="session",
     )
     maximum = st.number_input(
         f"{label} maximum",
         min_value=0,
         value=previous.maximum if previous else None,
         key=f"{key}_max",
+        on_change=mark_setup_dirty,
+        persist_state="session",
     )
     return minimum, maximum
 
@@ -62,12 +68,16 @@ def _bucket_fields(bucket: AttendanceBucket, quality: _Quality, key: str) -> Att
             min_value=0,
             value=bucket.attended_periods,
             key=f"{key}_attended",
+            on_change=mark_setup_dirty,
+            persist_state="session",
         )
         total = st.number_input(
             "Total counted",
             min_value=0,
             value=bucket.counted_periods,
             key=f"{key}_total",
+            on_change=mark_setup_dirty,
+            persist_state="session",
         )
         if attended is None or total is None:
             raise ValueError("Enter both attended and total counted values.")
@@ -102,15 +112,15 @@ def class_in_charge_message(rule: RulePack, as_of: date | None) -> str:
     return f"Could you please share my attended and total counted {unit} {scope} as of {day}{od}?"
 
 
-def render_snapshot(state: BackupState | None, today: date) -> None:
+def render_snapshot(state: BackupState | None, today: date, *, advance: bool = False) -> None:
     """Edit a dated starting snapshot without changing it on invalid submission."""
     st.header("4. Starting attendance")
     if state is None:
-        st.info("Save a semester to enter your starting attendance.", icon=":material/info:")
+        (st.error if advance else st.info)("Save a semester to enter your starting attendance.")
         return
     rule = state.rule_pack
     if rule.scope == "per_subject" and not state.timetable.subjects:
-        st.info("Add your subjects to the timetable first.", icon=":material/info:")
+        (st.error if advance else st.info)("Add your subjects to the timetable first.")
         return
     snapshot = state.snapshot
     st.caption(f"Saved snapshot · {snapshot.quality.capitalize()} · {snapshot.as_of:{DATE_FORMAT}}")
@@ -121,6 +131,7 @@ def render_snapshot(state: BackupState | None, today: date) -> None:
         labels,
         index=list(_CHOICES.values()).index(snapshot.quality),
         key=f"{key}_quality",
+        on_change=mark_setup_dirty,
     )
     quality = _CHOICES[selection]
     last = last_counted_day(state.semester, rule)
@@ -130,6 +141,7 @@ def render_snapshot(state: BackupState | None, today: date) -> None:
         if snapshot.source == "Setup" and last is not None
         else snapshot.as_of,
         key=f"{key}_date",
+        on_change=mark_setup_dirty,
         format=DATE_INPUT_FORMAT,
         help="Include attendance through this date. A new snapshot replaces the saved figures.",
     )
@@ -150,18 +162,17 @@ def render_snapshot(state: BackupState | None, today: date) -> None:
     )
     buckets = []
     errors = []
-    with st.form(f"{key}_{quality}"):
-        for index, (subject_id, label) in enumerate(targets):
-            bucket_key = f"{key}_{quality}_{index}"
-            with st.container():
-                if quality != "unknown":
-                    st.text(label)
-                previous = existing.get(subject_id) or AttendanceBucket(subject_id=subject_id)
-                try:
-                    buckets.append(_bucket_fields(previous, quality, bucket_key))
-                except ValueError as error:
-                    errors.append((st.empty(), str(error)))
-        submitted = st.form_submit_button("Save attendance snapshot")
+    for index, (subject_id, label) in enumerate(targets):
+        bucket_key = f"{key}_{quality}_{index}"
+        with st.container():
+            if quality != "unknown":
+                st.text(label)
+            previous = existing.get(subject_id) or AttendanceBucket(subject_id=subject_id)
+            try:
+                buckets.append(_bucket_fields(previous, quality, bucket_key))
+            except ValueError as error:
+                errors.append((st.empty(), str(error)))
+    submitted = st.button("Save attendance snapshot") or advance
     if not submitted:
         return
     for placeholder, message in errors:
@@ -176,6 +187,9 @@ def render_snapshot(state: BackupState | None, today: date) -> None:
         return
     if errors:
         return
+    if advance and not st.session_state.get("setup_dirty") and snapshot.source != "Setup":
+        finish_setup_step(advance=True)
+        st.rerun()
     try:
         updated = AttendanceSnapshot(
             as_of=as_of,
@@ -192,4 +206,6 @@ def render_snapshot(state: BackupState | None, today: date) -> None:
             "Attendance snapshot saved.",
             "snapshot",
             reset_evaluation=st.session_state.get("sample_semester_id") == state.semester.id,
+            setup_saved=True,
+            advance=advance,
         )

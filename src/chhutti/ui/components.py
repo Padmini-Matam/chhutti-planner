@@ -1,5 +1,6 @@
 """Escaped, noninteractive cards shared by the Streamlit screens."""
 
+import re
 from datetime import date
 from decimal import Decimal
 from html import escape
@@ -7,6 +8,11 @@ from html import escape
 import streamlit as st
 
 from chhutti.engine.models import BucketResult
+
+PRIVACY_NOTICE = (
+    "Nothing is saved on the server. To continue later, download your backup and load it "
+    "next time. You can change anything in Setup at any time."
+)
 
 _CALENDAR = """<svg viewBox="0 0 24 24" aria-hidden="true" fill="none"
  stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -21,6 +27,22 @@ _SCHOOL_ICON = (
     '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" '
     'stroke-width="2"><path d="m2 9 10-5 10 5-10 5L2 9Zm4 3v5c3 3 9 3 12 0v-5"/></svg>'
 )
+
+
+def plain_markdown(text: str) -> str:
+    """Escape text interpolated into Streamlit's Markdown-rendering widgets."""
+    return re.sub(r"([\\\[\]<>*_\x60~$|!]|:(?=//))", lambda match: "\\" + match.group(0), text)
+
+
+def _html_text(text: str) -> str:
+    """Keep user text literal even when it contains Markdown or blank lines."""
+    return (
+        escape(text)
+        .replace("\r", "&#13;")
+        .replace("\n", "&#10;")
+        .replace("[", "&#91;")
+        .replace("]", "&#93;")
+    )
 
 
 def header(label: str | None, cutoff: date | None) -> None:
@@ -38,7 +60,7 @@ def header_chip(label: str | None, cutoff: date | None) -> None:
         text = f"{label} · Cutoff {cutoff:%d %b %Y}"
         st.markdown(
             f'<span class="ch-header-chip" title="{escape(text, quote=True)}" '
-            f'aria-label="{escape(text, quote=True)}">{escape(text)}</span>',
+            f'aria-label="{escape(text, quote=True)}">{_html_text(text)}</span>',
             unsafe_allow_html=True,
         )
 
@@ -49,8 +71,8 @@ def privacy_footer() -> None:
         '<footer class="ch-privacy"><svg viewBox="0 0 24 24" aria-hidden="true" '
         'fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="10" '
         'width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>'
-        "Your data is processed temporarily in server memory during this session and is never "
-        "saved, logged or shared.</footer>",
+        f"<span>{PRIVACY_NOTICE} No name or account needed. "
+        "Your data is processed temporarily in server memory during this session.</span></footer>",
         unsafe_allow_html=True,
     )
 
@@ -90,14 +112,15 @@ def status_card(
     ring = gauge(bucket) if bucket is not None else ""
     st.markdown(
         f'<section class="ch-card ch-status {escape(tone, quote=True)}"><div>'
-        f'<span class="ch-badge {escape(tone, quote=True)}">{_STATUS_ICON}{escape(badge)}</span>'
-        f"<h2>{escape(headline)}</h2>"
+        f'<span class="ch-badge {escape(tone, quote=True)}">'
+        f"{_STATUS_ICON}{_html_text(badge)}</span>"
+        f"<h2>{_html_text(headline)}</h2>"
         + (
-            f'<p class="ch-estimate-caption">{escape(estimate_caption)}</p>'
+            f'<p class="ch-estimate-caption">{_html_text(estimate_caption)}</p>'
             if estimate_caption
             else ""
         )
-        + f"<p>{escape(detail)}</p></div>{ring}"
+        + f"<p>{_html_text(detail)}</p></div>{ring}"
         + (
             f'<div class="ch-status-scope">{_SCHOOL_ICON}'
             "Your college counts all subjects together.</div>"
@@ -115,8 +138,9 @@ def metric_tile(
     """Render an escaped, noninteractive metric tile."""
     value_class = ' class="ch-nowrap"' if nowrap else ""
     st.markdown(
-        f'<section class="ch-card ch-tile {escape(tone, quote=True)}"><span>{escape(label)}</span>'
-        f"<strong{value_class}>{escape(value)}</strong><small>{escape(detail)}</small></section>",
+        f'<section class="ch-card ch-tile {escape(tone, quote=True)}">'
+        f"<span>{_html_text(label)}</span>"
+        f"<strong{value_class}>{_html_text(value)}</strong><small>{_html_text(detail)}</small></section>",
         unsafe_allow_html=True,
     )
 
@@ -134,9 +158,9 @@ def subject_card(name: str, bucket: BucketResult, attendance: str, detail: str =
     tone = "error" if bucket.threshold_met is False else "success" if bucket.threshold_met else ""
     st.markdown(
         f'<section class="ch-card ch-subject {tone}"><div class="ch-subject-head">'
-        f"<strong>{escape(name)}</strong><span>{escape(attendance)}</span></div>{bar}"
+        f"<strong>{_html_text(name)}</strong><span>{_html_text(attendance)}</span></div>{bar}"
         f"<small>Normal threshold · {_pct(bucket.threshold_pct)}%</small>"
-        f'<p class="ch-subject-detail">{escape(detail)}</p></section>',
+        f'<p class="ch-subject-detail">{_html_text(detail)}</p></section>',
         unsafe_allow_html=True,
     )
 
@@ -144,10 +168,13 @@ def subject_card(name: str, bucket: BucketResult, attendance: str, detail: str =
 def card(title: str, lines: list[str], *, badge: str = "", tone: str = "") -> None:
     """Render a labelled card, escaping all supplied text."""
     badge_html = (
-        f'<span class="ch-badge {escape(tone, quote=True)}">{escape(badge)}</span>' if badge else ""
+        f'<span class="ch-badge {escape(tone, quote=True)}">{_html_text(badge)}</span>'
+        if badge
+        else ""
     )
-    body = "".join(f'<p class="ch-number">{escape(line)}</p>' for line in lines)
+    body = "".join(f'<p class="ch-number">{_html_text(line)}</p>' for line in lines)
     st.markdown(
-        f'<section class="ch-card"><strong>{escape(title)}</strong>{badge_html}{body}</section>',
+        f'<section class="ch-card"><strong>{_html_text(title)}</strong>'
+        f"{badge_html}{body}</section>",
         unsafe_allow_html=True,
     )

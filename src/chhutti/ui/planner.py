@@ -19,7 +19,7 @@ from chhutti.engine.models import (
 from chhutti.engine.schedule import Occurrence, last_counted_day
 from chhutti.engine.simulate import simulate_leave
 from chhutti.ui._session import DATE_FORMAT, DATE_INPUT_FORMAT
-from chhutti.ui.components import card, metric_tile
+from chhutti.ui.components import card, metric_tile, plain_markdown
 from chhutti.ui.dashboard import (
     _action,
     _condonation,
@@ -149,7 +149,10 @@ def _missed_classes(
     unit = "classes" if rules.counting.mode == "sessions" else "periods"
     for item in items:
         label = unit.removesuffix("es" if unit == "classes" else "s") if item.periods == 1 else unit
-        st.write(f"{item.date:{DATE_FORMAT}} · {names[item.subject_id]} · {item.periods} {label}")
+        st.write(
+            f"{item.date:{DATE_FORMAT}} · {plain_markdown(names[item.subject_id])} · "
+            f"{item.periods} {label}"
+        )
     show_math(
         title.lower(), (traces[item.occurrence_id] for item in items), subjects=names, rules=rules
     )
@@ -192,7 +195,7 @@ def _cutoff_verdict(state: BackupState, result: SimulationResult) -> None:
     elif failed is not None:
         threshold = f"{number(failed.threshold_pct)}%"
         subject = (
-            f" in {bucket_names(state)[failed.bucket_id]}"
+            f" in {plain_markdown(bucket_names(state)[failed.bucket_id])}"
             if state.rule_pack.scope == "per_subject"
             else ""
         )
@@ -284,7 +287,11 @@ def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePl
                     )
                     if bucket.in_condonation_band:
                         subject = name if rules.scope == "per_subject" else None
-                        st.warning(f"{_too_low(bucket, subject)} {_condonation(bucket, rules)}")
+                        st.warning(
+                            plain_markdown(
+                                f"{_too_low(bucket, subject)} {_condonation(bucket, rules)}"
+                            )
+                        )
                     if bucket.od_confirmation_needed:
                         st.warning("OD exclusions need confirmation.")
                         st.write(_action(bucket, None, bucket.next_class_skip_count))
@@ -317,7 +324,7 @@ def _render_forecast(state: BackupState, result: SimulationResult, plan: LeavePl
         if warning != OD_NOT_RECOGNISED and not any(
             warning.startswith(f"{bucket.bucket_id}: ") for bucket in result.projected.buckets
         ):
-            st.write(warning)
+            st.write(plain_markdown(warning))
 
     traces = {trace.inputs["occurrence_id"]: trace for trace in result.traces}
     with st.container(border=True, key="missed-card"):
