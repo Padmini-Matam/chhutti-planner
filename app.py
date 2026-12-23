@@ -12,7 +12,13 @@ source_dir = str(Path(__file__).resolve().parent / "src")
 sys.path[:] = [source_dir, *(path for path in sys.path if path != source_dir)]
 
 from chhutti.engine.calculate import calculate_dashboard
-from chhutti.ui._session import DATE_FORMAT, DATE_INPUT_FORMAT, confirm_sample_replacement
+from chhutti.ui._session import (
+    DATE_FORMAT,
+    DATE_INPUT_FORMAT,
+    confirm_sample_replacement,
+    process_setup_navigation,
+    request_setup_navigation,
+)
 from chhutti.ui.components import card, header, header_chip, privacy_footer
 from chhutti.ui.dashboard import attendance_inputs, render_dashboard, render_rule_note
 from chhutti.ui.planner import render_planner
@@ -23,7 +29,11 @@ from chhutti.ui.welcome import render_welcome
 
 def _select_page() -> None:
     """Record a navigation choice only after the student selects it."""
-    st.session_state.route = st.session_state.navigation
+    selection = st.session_state.navigation
+    if st.session_state.route == "Setup" and selection != "Setup":
+        request_setup_navigation("page", selection)
+    else:
+        st.session_state.route = selection
 
 
 def _change_date_enabled() -> None:
@@ -45,6 +55,7 @@ apply_theme()
 state = st.session_state.get("setup_state")
 if "route" not in st.session_state:
     st.session_state.route = "Welcome"
+process_setup_navigation()
 if pending := st.session_state.pop("pending_navigation", None):
     st.session_state.navigation = pending
     st.session_state.route = pending

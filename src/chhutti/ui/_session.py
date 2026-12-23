@@ -19,6 +19,86 @@ from chhutti.engine.models import (
 
 DATE_FORMAT = "%d/%m/%Y"
 DATE_INPUT_FORMAT = "DD/MM/YYYY"
+SETUP_SECTIONS = {
+    "Rules": "rules",
+    "Semester": "semester",
+    "Timetable": "timetable",
+    "Starting attendance": "snapshot",
+    "Cancellations": "cancellations",
+    "Backup": "backup",
+}
+SETUP_STEPS = tuple(SETUP_SECTIONS)
+
+
+def mark_setup_dirty() -> None:
+    """Record an edit before any navigation callback is handled."""
+    st.session_state.setup_dirty = True
+
+
+def request_setup_navigation(kind: str, target: str) -> None:
+    """Queue a step or page change until all widget callbacks have run."""
+    st.session_state.setup_navigation_request = (kind, target)
+
+
+def _apply_setup_navigation(kind: str, target: str) -> None:
+    if kind == "step":
+        st.session_state.setup_step = target
+    else:
+        st.session_state.navigation = target
+        st.session_state.route = target
+
+
+def process_setup_navigation() -> None:
+    """Keep the active widgets mounted until the student saves or discards edits."""
+    request = st.session_state.pop("setup_navigation_request", None)
+    if request is None:
+        return
+    kind, target = request
+    if st.session_state.get("setup_dirty"):
+        st.session_state.setup_discard_destination = request
+        if kind == "step":
+            st.session_state.setup_step = st.session_state.setup_active_step
+        else:
+            st.session_state.navigation = "Setup"
+        return
+    st.session_state.pop("setup_discard_destination", None)
+    _apply_setup_navigation(kind, target)
+
+
+def confirm_setup_discard() -> None:
+    """Discard only the current step's unsaved widget inputs after confirmation."""
+    kind, target = st.session_state.pop("setup_discard_destination")
+    section = SETUP_SECTIONS[st.session_state.setup_active_step]
+    refresh_setup_widgets(section)
+    st.session_state.setup_dirty = False
+    _apply_setup_navigation(kind, target)
+
+
+def refresh_setup_widgets(*sections: str) -> None:
+    """Start new widget generations for replaced or discarded inputs."""
+    for section in sections:
+        key = f"generation_{section}"
+        generation = st.session_state.get(key, 0)
+        prefix = f"{section}_{generation}_"
+        for widget in list(st.session_state):
+            if widget.startswith(prefix):
+                st.session_state.pop(widget, None)
+        st.session_state[key] = generation + 1
+
+
+def finish_setup_step(*, advance: bool = False, complete: bool = True) -> None:
+    """Mark saved data and optionally advance after validation has succeeded."""
+    step = st.session_state.setup_active_step
+    if complete:
+        st.session_state.setdefault("setup_completed", set()).add(step)
+    st.session_state.setup_dirty = False
+    st.session_state.pop("setup_discard_destination", None)
+    if advance:
+        index = SETUP_STEPS.index(step)
+        if index == len(SETUP_STEPS) - 1:
+            request_setup_navigation("page", "Overview")
+        else:
+            request_setup_navigation("step", SETUP_STEPS[index + 1])
 
 
 def json_upload(label: str, section: str) -> UploadedFile | None:
@@ -29,7 +109,9 @@ def json_upload(label: str, section: str) -> UploadedFile | None:
             f"<style>.st-key-{section}-json-upload "
             "[data-testid='stFileUploaderDropzoneInstructions'] {display: none;}</style>"
         )
-        uploaded = st.file_uploader(label, type="json", key=widget_key(section, "upload"))
+        uploaded = st.file_uploader(
+            label, type="json", key=widget_key(section, "upload"), on_change=mark_setup_dirty
+        )
         st.write("Max 256 KB")
     return uploaded
 
@@ -51,6 +133,8 @@ def save_state(
     *refresh: str,
     reset_evaluation: bool = False,
     sample: bool = False,
+    setup_saved: bool = False,
+    advance: bool = False,
 ) -> None:
     """Keep a validated update in this session and refresh affected widgets."""
     previous = st.session_state.get("setup_state")
@@ -64,9 +148,16 @@ def save_state(
     st.session_state.setup_notice = message
     clear_prepared_backup()
     st.session_state.pop("backup_downloaded_at", None)
-    for section in refresh:
-        key = f"generation_{section}"
-        st.session_state[key] = st.session_state.get(key, 0) + 1
+    refresh_setup_widgets(*refresh)
+    completed = st.session_state.setdefault("setup_completed", set())
+    completed.difference_update(
+        step for step, section in SETUP_SECTIONS.items() if section in refresh
+    )
+    if setup_saved:
+        finish_setup_step(advance=advance)
+    elif sample:
+        st.session_state.setup_dirty = False
+        st.session_state.pop("setup_discard_destination", None)
     st.rerun()
 
 
@@ -75,6 +166,7 @@ def confirm_sample_replacement(section: str) -> bool:
     if (
         st.session_state.get("setup_state") is None
         and st.session_state.get("custom_setup_rule") is None
+        and not st.session_state.get("setup_dirty")
     ):
         return True
     return st.checkbox(

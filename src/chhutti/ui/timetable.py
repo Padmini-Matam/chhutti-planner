@@ -16,7 +16,9 @@ from chhutti.ui._session import (
     DATE_FORMAT,
     DATE_INPUT_FORMAT,
     empty_state,
+    finish_setup_step,
     json_upload,
+    mark_setup_dirty,
     save_state,
     unknown_snapshot,
     widget_key,
@@ -27,9 +29,14 @@ _WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 _COLUMNS = ["Subject", "Kind", "Weekday", "Start time", "End time", "Periods"]
 
 
-def _render_import(state: BackupState | None, rule: RulePack) -> None:
+def _render_import(state: BackupState | None, rule: RulePack, *, advance: bool) -> None:
     uploaded = json_upload("Import a .chhutti-timetable.json file", "timetable")
     if uploaded is None:
+        if advance:
+            if state and state.timetable.subjects:
+                finish_setup_step(advance=True)
+                st.rerun()
+            st.error("Import a class timetable or enter your classes first.")
         return
     data = uploaded.getvalue()
     try:
@@ -55,6 +62,7 @@ def _render_import(state: BackupState | None, rule: RulePack) -> None:
             for subject in preview.subjects
         ],
         hide_index=True,
+        alt="Subjects and weekly periods in the imported timetable",
     )
     reset = False
     if preview.warning:
@@ -62,7 +70,11 @@ def _render_import(state: BackupState | None, rule: RulePack) -> None:
         reset = st.checkbox(
             "Reset my attendance", key=widget_key("timetable", sha256(data).hexdigest())
         )
-    if not st.button("Apply timetable", disabled=bool(preview.warning and not reset)):
+    apply_clicked = st.button("Apply timetable", disabled=bool(preview.warning and not reset))
+    if not (apply_clicked or advance):
+        return
+    if preview.warning and not reset:
+        st.error("Select Reset my attendance before importing this timetable.")
         return
     if state is None:
         semester = Semester(
@@ -115,6 +127,8 @@ def _render_import(state: BackupState | None, rule: RulePack) -> None:
         "snapshot",
         "cancellations",
         reset_evaluation=True,
+        setup_saved=True,
+        advance=advance,
     )
 
 
@@ -208,11 +222,14 @@ def _read_rows(rows: pd.DataFrame, state: BackupState) -> Timetable:
         ) from error
 
 
-def _save_rows(rows: pd.DataFrame, state: BackupState) -> None:
+def _save_rows(rows: pd.DataFrame, state: BackupState, *, advance: bool = False) -> None:
     try:
         timetable = _read_rows(rows, state)
     except ValueError as error:
         st.error(plain_markdown(str(error)))
+        return
+    if advance and not timetable.subjects:
+        st.error("Add at least one class before moving on.")
         return
     applicable = scheduled_record_keys(
         state.semester, timetable, state.rule_pack, (record.date for record in state.records)
@@ -238,39 +255,48 @@ def _save_rows(rows: pd.DataFrame, state: BackupState) -> None:
         "snapshot",
         "cancellations",
         reset_evaluation=st.session_state.get("sample_semester_id") == state.semester.id,
+        setup_saved=True,
+        advance=advance,
     )
 
 
-def _render_add_class(state: BackupState) -> None:
+def _render_add_class() -> tuple[pd.DataFrame | None, bool]:
     st.subheader("Add a class")
-    with st.form(widget_key("timetable", "add_class")):
-        subject = st.text_input("Subject")
-        kind = st.selectbox("Kind", ["theory", "lab"])
-        weekday = st.selectbox("Weekday", _WEEKDAYS)
-        start = st.time_input("Start time", value=None)
-        end = st.time_input("End time", value=None)
-        periods = st.number_input(
-            "Periods", min_value=1, value=None, help="Leave blank to use the rule pack's default."
-        )
-        submitted = st.form_submit_button("Add class")
-    if submitted:
-        row = pd.DataFrame(
-            [
-                (
-                    subject,
-                    kind,
-                    weekday,
-                    start and start.isoformat(),
-                    end and end.isoformat(),
-                    periods,
-                )
-            ],
-            columns=_COLUMNS,
-        )
-        _save_rows(pd.concat([_editor_rows(state.timetable), row], ignore_index=True), state)
+    key = widget_key("timetable", "add")
+    subject = st.text_input("Subject", key=f"{key}_subject", on_change=mark_setup_dirty)
+    kind = st.selectbox("Kind", ["theory", "lab"], key=f"{key}_kind", on_change=mark_setup_dirty)
+    weekday = st.selectbox("Weekday", _WEEKDAYS, key=f"{key}_day", on_change=mark_setup_dirty)
+    start = st.time_input("Start time", value=None, key=f"{key}_start", on_change=mark_setup_dirty)
+    end = st.time_input("End time", value=None, key=f"{key}_end", on_change=mark_setup_dirty)
+    periods = st.number_input(
+        "Periods",
+        min_value=1,
+        value=None,
+        help="Leave blank to use the rule pack's default.",
+        key=f"{key}_periods",
+        on_change=mark_setup_dirty,
+    )
+    submitted = st.button("Add class")
+    if not (
+        submitted
+        or subject
+        or start
+        or end
+        or periods
+        or kind != "theory"
+        or weekday != _WEEKDAYS[0]
+    ):
+        return None, False
+    row = pd.DataFrame(
+        [(subject, kind, weekday, start and start.isoformat(), end and end.isoformat(), periods)],
+        columns=_COLUMNS,
+    )
+    return row, submitted
 
 
-def render_timetable(state: BackupState | None, rule: RulePack | None) -> None:
+def render_timetable(
+    state: BackupState | None, rule: RulePack | None, *, advance: bool = False
+) -> None:
     """Offer imported or manually entered weekly timetables and class-only export."""
     st.header("3. Timetable")
     with st.container(border=True):
@@ -290,52 +316,71 @@ def render_timetable(state: BackupState | None, rule: RulePack | None) -> None:
                     mime="application/json",
                     on_click="ignore",
                     icon=":material/share:",
+                    disabled=bool(st.session_state.get("setup_dirty")),
                 )
         else:
             st.caption("Save your classes to download the timetable for your classmates.")
         method = st.radio(
-            "Timetable setup", ["Import a class timetable", "Enter or edit classes"], index=1
+            "Timetable setup",
+            ["Import a class timetable", "Enter or edit classes"],
+            index=1,
+            key=widget_key("timetable", "method"),
+            disabled=bool(st.session_state.get("setup_dirty")),
         )
     if rule is None:
-        st.info("Choose your college rules first.", icon=":material/info:")
+        (st.error if advance else st.info)("Choose your college rules first.")
         return
     if method == "Import a class timetable":
-        _render_import(state, rule)
+        _render_import(state, rule, advance=advance)
     elif state:
-        _render_add_class(state)
+        pending_row, add_clicked = _render_add_class()
         st.subheader("Review and edit classes")
         st.caption(
             "Add one row per weekly class. Enter times as HH:MM and leave periods blank "
             "to use the rule pack's default."
         )
-        with st.form(widget_key("timetable", "editor_form")):
-            rows = st.data_editor(
-                _editor_rows(state.timetable),
-                key=widget_key("timetable", "editor"),
-                num_rows="dynamic",
-                hide_index=True,
-                column_config={
-                    "Subject": st.column_config.TextColumn(),
-                    "Kind": st.column_config.SelectboxColumn(options=["theory", "lab"]),
-                    "Weekday": st.column_config.SelectboxColumn(options=_WEEKDAYS),
-                    "Start time": st.column_config.TextColumn(),
-                    "End time": st.column_config.TextColumn(),
-                    "Periods": st.column_config.NumberColumn(min_value=1, step=1),
-                },
-            )
-            submitted = st.form_submit_button("Save timetable")
-        if submitted:
-            _save_rows(rows, state)
+        rows = st.data_editor(
+            _editor_rows(state.timetable),
+            key=widget_key("timetable", "editor"),
+            alt="Weekly class timetable for editing subjects, times and periods",
+            on_change=mark_setup_dirty,
+            num_rows="dynamic",
+            hide_index=True,
+            column_config={
+                "Subject": st.column_config.TextColumn(),
+                "Kind": st.column_config.SelectboxColumn(options=["theory", "lab"]),
+                "Weekday": st.column_config.SelectboxColumn(options=_WEEKDAYS),
+                "Start time": st.column_config.TextColumn(),
+                "End time": st.column_config.TextColumn(),
+                "Periods": st.column_config.NumberColumn(min_value=1, step=1),
+            },
+        )
+        submitted = st.button("Save timetable")
+        if add_clicked or submitted or advance:
+            if (
+                advance
+                and pending_row is None
+                and state.timetable.subjects
+                and rows.equals(_editor_rows(state.timetable))
+            ):
+                finish_setup_step(advance=True)
+                st.rerun()
+            if pending_row is not None:
+                rows = pd.concat([rows, pending_row], ignore_index=True)
+            _save_rows(rows, state, advance=advance)
     else:
-        st.info("Save the semester dates to enter your classes.", icon=":material/info:")
+        (st.error if advance else st.info)("Save the semester dates to enter your classes.")
 
 
-def render_cancellations(state: BackupState | None, today: date) -> None:
+def render_cancellations(state: BackupState | None, today: date, *, advance: bool = False) -> None:
     """Add or remove a cancellation for a scheduled occurrence."""
     st.header("5. Cancellations")
     if state is None or not state.timetable.subjects:
-        st.info("Add your classes to see the upcoming schedule.", icon=":material/info:")
+        (st.error if advance else st.info)("Add your classes to see the upcoming schedule.")
         return
+    if advance:
+        finish_setup_step(advance=True)
+        st.rerun()
     semester, timetable, rule = state.semester, state.timetable, state.rule_pack
     last = last_counted_day(semester, rule)
     if last is None or today > last:
@@ -405,4 +450,5 @@ def render_cancellations(state: BackupState | None, today: date) -> None:
         save_state(
             state.model_copy(update={"records": list(records.values())}),
             "Cancellation removed." if cancelled else "Class marked as cancelled.",
+            setup_saved=True,
         )
