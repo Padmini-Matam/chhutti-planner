@@ -18,6 +18,7 @@ from chhutti.engine.models import (
     StrictModel,
     Subject,
     Timetable,
+    UserText,
 )
 
 TIMETABLE_KIND = "chhutti-timetable"
@@ -27,12 +28,12 @@ _RESET_WARNING = "New semester: attendance will be reset"
 class _SharedTimetable(StrictModel):
     schema_version: Literal[1] = SCHEMA_VERSION
     kind: Literal["chhutti-timetable"] = TIMETABLE_KIND
-    timetable_id: str
-    semester_id: str | None = None
+    timetable_id: UserText
+    semester_id: UserText | None = None
     revision: int = Field(ge=1)
-    college_label: str | None = None
-    class_label: str | None = None
-    timezone: str
+    college_label: UserText | None = None
+    class_label: UserText | None = None
+    timezone: UserText
     start_date: date
     end_date: date
     exam_cutoff_date: date

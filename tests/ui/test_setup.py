@@ -675,6 +675,111 @@ def test_spreadsheet_keeps_extra_session_and_subject_after_confirmation(
     assert {rec.subject_id for rec in updated.records} == {extra_subject.id}
 
 
+@pytest.mark.parametrize("start", ["08:00", "09:00"])
+def test_spreadsheet_extra_conflict_requires_resolution(
+    backup_state: BackupState, start: str
+) -> None:
+    app = _app()
+    _restore(app, backup_state)
+    before = app.session_state["setup_state"]
+    _spreadsheet_method(app)
+    data = (",".join(COLUMNS) + f"\nLab,lab,Sunday,{start},12:00,3\n").encode()
+    app.file_uploader[0].upload("collision.csv", data).run()
+    _checkbox(app, "Replace my existing timetable").check().run()
+    assert _button(app, "Use this timetable").proto.disabled
+    assert any("overlap" in warning.value.lower() for warning in app.warning)
+    assert app.session_state["setup_state"] == before
+    _checkbox(
+        app, "Remove these conflicting extra classes and their attendance entries"
+    ).check().run()
+    _button(app, "Use this timetable").click().run()
+    assert not app.exception
+    after = app.session_state["setup_state"]
+    assert not after.timetable.extra_sessions
+    assert not any(record.occurrence_id.startswith("private-makeup@") for record in after.records)
+    occurrences = expand_schedule(
+        after.semester, after.timetable, after.rule_pack, date(2026, 9, 13), date(2026, 9, 13)
+    )
+    assert len(occurrences) == 1
+    assert occurrences[0].weight == 3
+
+
+def test_spreadsheet_requires_confirmation_when_extra_class_end_is_unknown(
+    backup_state: BackupState,
+) -> None:
+    app = _app()
+    _restore(app, backup_state)
+    before = app.session_state["setup_state"]
+    _spreadsheet_method(app)
+    data = (",".join(COLUMNS) + "\nLab,lab,Sunday,11:00,14:00,3\n").encode()
+    app.file_uploader[0].upload("later.csv", data).run()
+    _checkbox(app, "Replace my existing timetable").check().run()
+    assert _button(app, "Use this timetable").proto.disabled
+    assert app.session_state["setup_state"] == before
+    next(
+        radio for radio in app.radio if radio.label == "Resolve these extra class times"
+    ).set_value("These extra classes finish before the uploaded classes start").run()
+    _button(app, "Use this timetable").click().run()
+    assert not app.exception
+    assert (
+        app.session_state["setup_state"].timetable.extra_sessions == before.timetable.extra_sessions
+    )
+
+
+def test_spreadsheet_limits_rendered_validation_messages() -> None:
+    app = _sample_app()
+    _spreadsheet_method(app)
+    data = (",".join(COLUMNS) + "\n" + ",x,x,x,x,0\n" * 100).encode()
+    app.file_uploader[0].upload("many-errors.csv", data).run()
+    assert sum(item.value.startswith("Row ") for item in app.text) == 20
+    assert any("…and 580 more" in item.value for item in app.text)
+
+
+def test_spreadsheet_cannot_replace_state_with_unexportable_timetable() -> None:
+    app = _sample_app()
+    before = app.session_state["setup_state"]
+    _spreadsheet_method(app)
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(COLUMNS)
+    for i in range(800):
+        j = i + 1
+        sheet.append(
+            (
+                f"Subject {i} " + "x" * 200,
+                "theory",
+                "Monday",
+                f"{i // 60:02}:{i % 60:02}",
+                f"{j // 60:02}:{j % 60:02}",
+                1,
+            )
+        )
+    buffer = BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    app.file_uploader[0].upload("large.xlsx", buffer.getvalue()).run()
+    assert any(
+        "backup" in error.value.lower() or "share" in error.value.lower() for error in app.error
+    )
+    assert not any(
+        button.label == "Use this timetable" and not button.proto.disabled for button in app.button
+    )
+    assert app.session_state["setup_state"] == before
+
+
+def test_manual_timetable_rejects_control_characters() -> None:
+    app = _sample_app()
+    _step(app, "Timetable")
+    before = app.session_state["setup_state"]
+    next(widget for widget in app.text_input if widget.label == "Subject").set_value("Lab\tName")
+    next(widget for widget in app.time_input if widget.label == "Start time").set_value(time(6))
+    next(widget for widget in app.time_input if widget.label == "End time").set_value(time(7))
+    _button(app, "Add class").click().run()
+    assert any("single-line" in error.value or "control" in error.value for error in app.error)
+    assert app.session_state["setup_state"] == before
+
+
 @pytest.mark.parametrize("new_start", [date(2026, 11, 1), date(2026, 12, 12)])
 def test_manual_semester_date_changes_require_attendance_reset(new_start: date) -> None:
     app = _sample_app()

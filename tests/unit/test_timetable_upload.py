@@ -1,15 +1,19 @@
 """Strict validation, template round-trips and attendance weights for timetable uploads."""
 
 import csv
+import json
+import tomllib
 from datetime import date, time
 from io import BytesIO, StringIO
+from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pandas as pd
 import pytest
 from openpyxl import Workbook
 
-from chhutti.adapters.json_files import BackupState
+from chhutti.adapters.json_files import BackupState, export_backup, import_backup
+from chhutti.adapters.timetable_share import export_timetable, preview_timetable
 from chhutti.adapters.timetable_upload import (
     COLUMNS,
     MAX_UPLOAD_BYTES,
@@ -233,3 +237,147 @@ def test_excel_rejects_oversized_expansion_and_xml_entities() -> None:
         archive.writestr("[Content_Types].xml", b'<!DOCTYPE sheet [<!ENTITY sample "example">]>')
     with pytest.raises(ValueError, match="XML entities"):
         parse_timetable_rows("class.xlsx", buffer.getvalue())
+
+
+@pytest.mark.parametrize("extension", [".csv", ".xlsx"])
+def test_upload_diagnostics_are_bounded(extension: str) -> None:
+    invalid = ("", "unknown", "Mon.", "bad", "bad", 0)
+    with pytest.raises(SpreadsheetValidationError) as error:
+        parse_timetable_rows(f"class{extension}", _file(extension, COLUMNS, *([invalid] * 100)))
+    assert len(error.value.issues) == 20
+    assert "…and 580 more" in str(error.value)
+
+
+@pytest.mark.parametrize("extension", [".csv", ".xlsx"])
+def test_upload_rejects_long_cells(extension: str) -> None:
+    data = _file(extension, COLUMNS, ("x" * 32767, *_THEORY[1:]))
+    with pytest.raises(ValueError, match="256 characters") as error:
+        parse_timetable_rows(f"class{extension}", data)
+    assert len(str(error.value)) < 500
+
+
+def test_excel_rejects_excessive_sheet_dimensions() -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(COLUMNS)
+    for column, value in enumerate(_THEORY, start=1):
+        sheet.cell(1001, column, value)
+    buffer = BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    with pytest.raises(ValueError, match="row limit"):
+        parse_timetable_rows("class.xlsx", buffer.getvalue())
+
+
+def test_csv_rejects_excessive_rows() -> None:
+    rows = [
+        (
+            "Subject",
+            "theory",
+            "Monday",
+            f"{i // 60:02}:{i % 60:02}",
+            f"{(i + 1) // 60:02}:{(i + 1) % 60:02}",
+            1,
+        )
+        for i in range(1001)
+    ]
+    with pytest.raises(ValueError, match="row limit"):
+        parse_timetable_rows("class.csv", _file(".csv", COLUMNS, *rows))
+
+
+def test_excel_rejects_excessive_sheets() -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(COLUMNS)
+    sheet.append(_THEORY)
+    for i in range(16):
+        workbook.create_sheet(f"Sheet {i}")
+    buffer = BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    with pytest.raises(ValueError, match="worksheet limit"):
+        worksheet_names("class.xlsx", buffer.getvalue())
+
+
+def test_csv_rejects_excessive_columns() -> None:
+    with pytest.raises(ValueError, match="column limit"):
+        parse_timetable_rows("class.csv", _file(".csv", COLUMNS, (*_THEORY, *([""] * 40))))
+
+
+def test_excel_rejects_excessive_columns() -> None:
+    data = _file(".xlsx", COLUMNS, (*_THEORY, *([None] * 26), ""))
+    with pytest.raises(ValueError, match="column limit"):
+        parse_timetable_rows("class.xlsx", data)
+
+
+@pytest.mark.parametrize(
+    "old,new", [(b'<row r="3">', b'<row r="2">'), (b'r="A3"', b'r="B3"'), (b'r="A3"', b'r="A2"')]
+)
+def test_excel_rejects_duplicate_or_inconsistent_coordinates(old: bytes, new: bytes) -> None:
+    buffer = BytesIO()
+    with ZipFile(BytesIO(timetable_template(".xlsx"))) as original:
+        with ZipFile(buffer, "w", ZIP_DEFLATED) as modified:
+            for member in original.infolist():
+                contents = original.read(member)
+                if member.filename == "xl/worksheets/sheet1.xml":
+                    assert old in contents
+                    contents = contents.replace(old, new)
+                modified.writestr(member.filename, contents)
+    with pytest.raises(ValueError, match="coordinate"):
+        parse_timetable_rows("class.xlsx", buffer.getvalue())
+
+
+@pytest.mark.parametrize("prefix", ["=", "+", "-", "@", "\t", "\r", "  ="])
+@pytest.mark.parametrize("extension", [".csv", ".xlsx"])
+def test_literal_formula_like_subject_is_rejected(prefix: str, extension: str) -> None:
+    if extension == ".xlsx":
+        workbook = Workbook()
+        sheet = workbook.active
+        assert sheet is not None
+        sheet.append(COLUMNS)
+        sheet.append((prefix + "1+1", *_THEORY[1:]))
+        sheet["A2"].data_type = "s"
+        buffer = BytesIO()
+        workbook.save(buffer)
+        workbook.close()
+        data = buffer.getvalue()
+    else:
+        data = _file(extension, COLUMNS, (prefix + "1+1", *_THEORY[1:]))
+    with pytest.raises(ValueError, match="formula|control"):
+        parse_timetable_rows(f"class{extension}", data)
+
+
+@pytest.mark.parametrize("extension", [".csv", ".xlsx"])
+def test_upload_rejects_multiline_subject(extension: str) -> None:
+    data = _file(extension, COLUMNS, ("Lab\n\n# Eligible for exams", *_THEORY[1:]))
+    with pytest.raises(ValueError, match="single.line"):
+        parse_timetable_rows(f"class{extension}", data)
+
+
+@pytest.mark.parametrize("value", ["Lab\n# Eligible", "Lab\x00Name", "=1+1", "  @SUM(1)"])
+def test_json_imports_reject_unsafe_text(backup_state: BackupState, value: str) -> None:
+    shared = json.loads(export_timetable(backup_state))
+    shared["subjects"][0]["name"] = value
+    with pytest.raises(ValueError, match="single.line|control|formula"):
+        preview_timetable(json.dumps(shared).encode())
+    backup = json.loads(export_backup(backup_state))
+    backup["semester"]["label"] = value
+    with pytest.raises(ValueError, match="single.line|control|formula"):
+        import_backup(json.dumps(backup).encode())
+
+
+@pytest.mark.parametrize("value", ["=1+1", "Lab\r# Eligible", "Lab\tName"])
+def test_json_exports_revalidate_mutated_text(backup_state: BackupState, value: str) -> None:
+    state = backup_state.model_copy(deep=True)
+    state.timetable.subjects[0].name = value
+    for export in (export_backup, export_timetable):
+        with pytest.raises(ValueError, match="single.line|control|formula"):
+            export(state)
+
+
+def test_streamlit_raw_csv_downloads_are_disabled() -> None:
+    config = Path(__file__).resolve().parents[2] / ".streamlit" / "config.toml"
+    with config.open("rb") as file:
+        assert tomllib.load(file)["client"].get("disableDataExport") is True

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date, time
 from typing import Literal
 
-from chhutti.engine.models import RulePack, Semester, Timetable
+from chhutti.engine.models import ExtraSession, RulePack, Semester, Slot, Timetable
 from chhutti.engine.rules import occurrence_weight
 
 
@@ -48,6 +48,40 @@ def last_counted_day(semester: Semester, rule_pack: RulePack) -> date | None:
     """Return the final date allowed by the cutoff, or None for an empty window."""
     ordinal = semester.exam_cutoff_date.toordinal() - int(not rule_pack.cutoff.inclusive)
     return date.fromordinal(ordinal) if ordinal >= semester.start_date.toordinal() else None
+
+
+def extra_weekly_conflicts(
+    semester: Semester, timetable: Timetable, rule_pack: RulePack
+) -> tuple[list[tuple[ExtraSession, Slot]], list[tuple[ExtraSession, Slot]]]:
+    """Find extra starts inside weekly classes and earlier extras needing an end-time check."""
+    definite: list[tuple[ExtraSession, Slot]] = []
+    uncertain: list[tuple[ExtraSession, Slot]] = []
+    cutoff = last_counted_day(semester, rule_pack)
+    if cutoff is None:
+        return definite, uncertain
+    holidays = set(semester.holidays)
+    by_weekday = {
+        day: sorted(
+            (slot for slot in timetable.slots if slot.weekday == day),
+            key=lambda slot: slot.start_time,
+        )
+        for day in range(7)
+    }
+    for extra in timetable.extra_sessions:
+        if not semester.start_date <= extra.date <= cutoff or extra.date in holidays:
+            continue
+        slots = by_weekday[extra.date.weekday()]
+        overlap = next(
+            (slot for slot in slots if slot.start_time <= extra.start_time < slot.end_time), None
+        )
+        if overlap is not None:
+            definite.append((extra, overlap))
+        else:
+            # ExtraSession records a start and periods, but has no end time.
+            following = next((slot for slot in slots if extra.start_time < slot.start_time), None)
+            if following is not None:
+                uncertain.append((extra, following))
+    return definite, uncertain
 
 
 def validate_snapshot_date(

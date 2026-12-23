@@ -36,9 +36,14 @@ def _check_size(data: bytes, kind: str) -> None:
 
 
 def write_json(document: BaseModel, *, kind: str, exclude_none: bool = False) -> bytes:
-    """Serialize a document that fits the shared upload limit."""
+    """Serialize a document that fits the shared limit and passes input validation."""
     data = document.model_dump_json(exclude_none=exclude_none).encode("utf-8")
     _check_size(data, kind)
+    try:
+        # Revalidate the wire document, including nested fields changed by model_copy or assignment.
+        type(document).model_validate_json(data)
+    except ValidationError as error:
+        raise ValueError(f"Invalid {kind}: {validation_message(error)}") from None
     return data
 
 

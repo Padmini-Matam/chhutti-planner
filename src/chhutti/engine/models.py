@@ -3,8 +3,17 @@
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal
+from unicodedata import category
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 
 def _parse_percentage(value: object) -> Decimal:
@@ -19,6 +28,23 @@ def _parse_percentage(value: object) -> Decimal:
 Percentage = Annotated[Decimal, BeforeValidator(_parse_percentage)]
 
 
+def validate_user_text(value: str) -> str:
+    """Require literal, single-line input that cannot begin a spreadsheet formula."""
+    if any(
+        category(char) in {"Cc", "Cs", "Zl", "Zp"}
+        or (category(char) == "Cf" and char not in "\u200c\u200d")
+        for char in value
+    ):
+        raise ValueError("Use single-line text without control characters.")
+    prefix = value.replace("\u200c", "").replace("\u200d", "").lstrip()
+    if prefix.startswith(("=", "+", "-", "@")):
+        raise ValueError("Text cannot start with a spreadsheet formula character (=, +, -, @).")
+    return value
+
+
+UserText = Annotated[str, AfterValidator(validate_user_text)]
+
+
 class StrictModel(BaseModel):
     """Base contract that rejects misspelled and unknown fields."""
 
@@ -28,13 +54,13 @@ class StrictModel(BaseModel):
 class Semester(StrictModel):
     """Dates and rule identity for one semester."""
 
-    id: str
-    label: str
+    id: UserText
+    label: UserText
     start_date: date
     end_date: date
     exam_cutoff_date: date
-    timezone: str = "Asia/Kolkata"
-    rule_pack_id: str
+    timezone: UserText = "Asia/Kolkata"
+    rule_pack_id: UserText
     rule_pack_version: int = Field(ge=1)
     holidays: list[date] = Field(default_factory=list)
 
@@ -49,16 +75,16 @@ class Semester(StrictModel):
 class Subject(StrictModel):
     """One separately identifiable theory or lab component."""
 
-    id: str
-    name: str
+    id: UserText
+    name: UserText
     kind: Literal["theory", "lab"]
 
 
 class Slot(StrictModel):
     """A recurring weekly class slot."""
 
-    id: str
-    subject_id: str
+    id: UserText
+    subject_id: UserText
     weekday: int = Field(ge=0, le=6)
     start_time: time
     end_time: time
@@ -67,6 +93,8 @@ class Slot(StrictModel):
     @model_validator(mode="after")
     def check_time(self) -> "Slot":
         """Require a positive time interval."""
+        if self.start_time.tzinfo is not None or self.end_time.tzinfo is not None:
+            raise ValueError("class times must use local time without a UTC offset")
         if self.start_time >= self.end_time:
             raise ValueError("slot start must precede end")
         return self
@@ -75,20 +103,28 @@ class Slot(StrictModel):
 class ExtraSession(StrictModel):
     """An explicitly scheduled extra class."""
 
-    id: str
-    subject_id: str
+    id: UserText
+    subject_id: UserText
     date: date
     start_time: time
     periods: int = Field(gt=0)
+
+    @field_validator("start_time")
+    @classmethod
+    def check_time(cls, value: time) -> time:
+        """Require the semester's local time for a dated class."""
+        if value.tzinfo is not None:
+            raise ValueError("class times must use local time without a UTC offset")
+        return value
 
 
 class Timetable(StrictModel):
     """Subjects and recurring or extra class sessions."""
 
     schema_version: int = Field(ge=1)
-    id: str
+    id: UserText
     revision: int = Field(ge=1)
-    semester_id: str
+    semester_id: UserText
     subjects: list[Subject]
     slots: list[Slot] = Field(default_factory=list)
     extra_sessions: list[ExtraSession] = Field(default_factory=list)
@@ -121,8 +157,8 @@ class RuleSource(StrictModel):
     """Evidence or assumption behind a rule pack."""
 
     kind: Literal["official", "interview", "assumption"]
-    url: str | None = None
-    note: str
+    url: UserText | None = None
+    note: UserText
 
 
 class Thresholds(StrictModel):
@@ -155,7 +191,7 @@ class CondonationRules(StrictModel):
 
     enabled: bool
     minimum_pct: Percentage | None = Field(default=None, ge=0, le=100, decimal_places=2)
-    grounds: tuple[str, ...] = ()
+    grounds: tuple[UserText, ...] = ()
     fee_inr: int | None = Field(default=None, ge=0)
     requires_approval: bool = True
     requires_certificate: bool = True
@@ -188,9 +224,9 @@ class RulePack(StrictModel):
     """Versioned university attendance policy."""
 
     schema_version: int = Field(ge=1)
-    id: str
+    id: UserText
     version: int = Field(ge=1)
-    label: str
+    label: UserText
     status: Literal["draft", "illustrative", "verified", "custom"]
     sources: list[RuleSource]
     scope: Literal["aggregate", "per_subject"]
@@ -200,7 +236,7 @@ class RulePack(StrictModel):
     condonation: CondonationRules
     od: ODRules
     cutoff: CutoffRules
-    assumptions: list[str] = Field(default_factory=list)
+    assumptions: list[UserText] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_scope(self) -> "RulePack":
@@ -246,7 +282,7 @@ class PeriodRange(StrictModel):
 class AttendanceBucket(StrictModel):
     """Opening attendance in one subject or the whole semester."""
 
-    subject_id: str | None = None
+    subject_id: UserText | None = None
     attended_periods: int | None = Field(default=None, ge=0)
     counted_periods: int | None = Field(default=None, ge=0)
     excluded_od_periods: int = Field(default=0, ge=0)
@@ -274,7 +310,7 @@ class AttendanceSnapshot(StrictModel):
     scope: Literal["aggregate", "per_subject"]
     buckets: list[AttendanceBucket]
     quality: Literal["exact", "estimate", "unknown"]
-    source: str
+    source: UserText
     od_days_used: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
@@ -302,18 +338,18 @@ class AttendanceSnapshot(StrictModel):
 class AttendanceRecord(StrictModel):
     """Student correction for a dated class occurrence."""
 
-    occurrence_id: str
+    occurrence_id: UserText
     date: date
-    subject_id: str
+    subject_id: UserText
     status: Literal["present", "absent", "cancelled", "medical", "od", "unknown"]
     approved: bool = False
-    note: str | None = None
+    note: UserText | None = None
 
 
 class LeavePlan(StrictModel):
     """Proposed leave and forecast horizon."""
 
-    id: str
+    id: UserText
     start_date: date
     end_date: date
     leave_type: Literal["personal", "medical", "od"]

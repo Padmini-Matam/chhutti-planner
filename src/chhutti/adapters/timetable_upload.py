@@ -7,13 +7,26 @@ from collections.abc import Iterator
 from datetime import time
 from io import BytesIO, StringIO
 from pathlib import Path
+from xml.etree.ElementTree import ParseError, fromstring, iterparse
 from zipfile import ZipFile
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font
+from openpyxl.utils.cell import column_index_from_string
+from openpyxl.worksheet._read_only import ReadOnlyWorksheet
+from openpyxl.xml.constants import ARC_WORKBOOK, XLSM, XLSX, XLTM, XLTX
+
+from chhutti.engine.models import validate_user_text
 
 MAX_UPLOAD_BYTES = 256 * 1024
 _MAX_EXPANDED_BYTES = 16 * 1024 * 1024
+_MAX_ARCHIVE_MEMBERS = 256
+_MAX_SHEETS = 16
+_MAX_ROWS = 1000
+_MAX_COLUMNS = 32
+_MAX_CELL_CHARS = 256
+_MAX_ISSUES = 20
+_SHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _MAX_EXACT_PERIODS = 2**53 - 1  # The manual number input's exact integer range.
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 COLUMNS = ("Subject", "Kind", "Weekday", "Start time", "End time", "Periods")
@@ -25,12 +38,28 @@ _EXAMPLES: tuple[TimetableRow, ...] = (
 )
 
 
-class SpreadsheetValidationError(ValueError):
-    """All row-level errors found in a spreadsheet."""
+class _Issues:
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+        self.total = 0
 
-    def __init__(self, issues: list[str]) -> None:
-        self.issues = tuple(issues)
-        super().__init__("\n".join(issues))
+    def append(self, message: str) -> None:
+        self.total += 1
+        if len(self.messages) < _MAX_ISSUES:
+            self.messages.append(message)
+
+    def __bool__(self) -> bool:
+        return self.total > 0
+
+
+class SpreadsheetValidationError(ValueError):
+    """A bounded list of row-level errors and the number omitted."""
+
+    def __init__(self, issues: _Issues) -> None:
+        self.issues = tuple(issues.messages)
+        self.omitted = issues.total - len(self.issues)
+        self.summary = f"…and {self.omitted} more" if self.omitted else ""
+        super().__init__("\n".join((*self.issues, self.summary) if self.summary else self.issues))
 
 
 def timetable_template(extension: str) -> bytes:
@@ -69,14 +98,40 @@ def _check_upload(filename: str, data: bytes) -> str:
     return extension
 
 
+def _check_workbook_sheet_count(archive: ZipFile) -> None:
+    """Bound worksheet metadata before openpyxl opens workbook sheets."""
+    manifest = fromstring(archive.read("[Content_Types].xml"))
+    parts = {
+        child.get("ContentType"): child.get("PartName")
+        for child in manifest
+        if child.get("PartName") is not None
+    }
+    # Follow openpyxl's workbook part selection and default-type fallback.
+    part = next((parts[kind] for kind in (XLTM, XLTX, XLSM, XLSX) if kind in parts), None)
+    path = part.lstrip("/") if part else ARC_WORKBOOK
+    count = 0
+    with archive.open(path) as source:
+        for _, element in iterparse(source):
+            if element.tag == f"{_SHEET_NS}sheet":
+                count += 1
+                if count > _MAX_SHEETS:
+                    raise ValueError(f"Excel file exceeds the {_MAX_SHEETS}-worksheet limit.")
+            element.clear()
+
+
 def _open_workbook(data: bytes) -> Workbook:
     # XLSX is a ZIP archive. Bound decompression and reject XML declarations that
     # can define entities, plus macro-enabled packages even with a renamed suffix.
     try:
         with ZipFile(BytesIO(data)) as archive:
-            if sum(member.file_size for member in archive.infolist()) > _MAX_EXPANDED_BYTES:
+            members = archive.infolist()
+            if len(members) > _MAX_ARCHIVE_MEMBERS:
+                raise ValueError("Excel file exceeds the archive member limit.")
+            if len({member.filename for member in members}) != len(members):
+                raise ValueError("Excel file contains duplicate archive members.")
+            if sum(member.file_size for member in members) > _MAX_EXPANDED_BYTES:
                 raise ValueError("Excel file exceeds the expanded size limit.")
-            for member in archive.infolist():
+            for member in members:
                 name = member.filename.lower()
                 if "vbaproject" in name or name.startswith("xl/macrosheets/"):
                     raise ValueError("Excel macros are not supported.")
@@ -86,6 +141,7 @@ def _open_workbook(data: bytes) -> Workbook:
                     raise ValueError("Excel files with XML entities are unsupported.")
                 if name == "[content_types].xml" and b"macroenabled" in contents.lower():
                     raise ValueError("Excel macros are not supported.")
+            _check_workbook_sheet_count(archive)
     except ValueError:
         raise
     except Exception:
@@ -93,9 +149,20 @@ def _open_workbook(data: bytes) -> Workbook:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
-            return load_workbook(BytesIO(data), read_only=True, data_only=False, keep_links=False)
+            workbook = load_workbook(
+                BytesIO(data), read_only=True, data_only=False, keep_links=False
+            )
     except Exception:
         raise ValueError("Unable to read this .xlsx file.") from None
+    try:
+        if len(workbook.sheetnames) > _MAX_SHEETS:
+            raise ValueError(f"Excel file exceeds the {_MAX_SHEETS}-worksheet limit.")
+        for name in workbook.sheetnames:
+            validate_user_text(name)
+    except ValueError:
+        workbook.close()
+        raise
+    return workbook
 
 
 def worksheet_names(filename: str, data: bytes) -> tuple[str, ...]:
@@ -112,9 +179,63 @@ def worksheet_names(filename: str, data: bytes) -> tuple[str, ...]:
     return names
 
 
-def _excel_rows(
-    workbook: Workbook, sheet_name: str | None, issues: list[str]
-) -> Iterator[_FileRow]:
+def _validate_excel_coordinates(sheet: ReadOnlyWorksheet) -> None:
+    """Check raw coordinates before openpyxl can discard or overwrite cells."""
+    row = column = 0
+    stack: list[str] = []
+    found_sheet_data = False
+    try:
+        # The pinned read-only reader resolves workbook relationships to this ZIP member.
+        with sheet._get_source() as source:
+            for event, element in iterparse(source, events=("start", "end")):
+                if event == "end":
+                    stack.pop()
+                    element.clear()
+                    continue
+                parent = stack[-1] if stack else None
+                stack.append(element.tag)
+                if element.tag == f"{_SHEET_NS}sheetData":
+                    if found_sheet_data or parent != f"{_SHEET_NS}worksheet":
+                        raise ValueError("Excel worksheet has inconsistent sheet coordinates.")
+                    found_sheet_data = True
+                elif element.tag == f"{_SHEET_NS}row":
+                    coordinate = element.get("r", str(row + 1))
+                    if parent != f"{_SHEET_NS}sheetData" or not re.fullmatch(
+                        r"[1-9][0-9]*", coordinate
+                    ):
+                        raise ValueError("Excel worksheet has an invalid row coordinate.")
+                    if len(coordinate) > len(str(_MAX_ROWS)) or int(coordinate) > _MAX_ROWS:
+                        raise ValueError(f"Excel worksheet exceeds the {_MAX_ROWS}-row limit.")
+                    number = int(coordinate)
+                    if number <= row:
+                        raise ValueError(
+                            "Excel worksheet has duplicate or out-of-order row coordinates."
+                        )
+                    row, column = number, 0
+                elif element.tag == f"{_SHEET_NS}c":
+                    coordinate = element.get("r")
+                    number = column + 1
+                    if parent != f"{_SHEET_NS}row":
+                        raise ValueError("Excel worksheet has a cell outside a row coordinate.")
+                    if coordinate is not None:
+                        match = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]*)", coordinate)
+                        if match is None or match[2] != str(row):
+                            raise ValueError("Excel worksheet has an inconsistent cell coordinate.")
+                        number = column_index_from_string(match[1])
+                    if number <= column:
+                        raise ValueError(
+                            "Excel worksheet has duplicate or out-of-order cell coordinates."
+                        )
+                    if number > _MAX_COLUMNS:
+                        raise ValueError(
+                            f"Excel worksheet exceeds the {_MAX_COLUMNS}-column limit."
+                        )
+                    column = number
+    except ParseError:
+        raise ValueError("Unable to read this Excel worksheet.") from None
+
+
+def _excel_rows(workbook: Workbook, sheet_name: str | None, issues: _Issues) -> Iterator[_FileRow]:
     names = [sheet.title for sheet in workbook.worksheets]
     if not names:
         raise ValueError("The Excel file contains no worksheets.")
@@ -122,6 +243,7 @@ def _excel_rows(
     if selected not in names:
         raise ValueError("Choose a worksheet from this Excel file.")
     sheet = workbook.worksheets[names.index(selected)]
+    _validate_excel_coordinates(sheet)
     # Ignore possibly incorrect stored dimensions, including formatting-only columns.
     sheet.reset_dimensions()
     with warnings.catch_warnings():
@@ -129,8 +251,6 @@ def _excel_rows(
         warnings.simplefilter("ignore", UserWarning)
         try:
             for number, cells in enumerate(sheet.iter_rows(min_row=1), start=1):
-                if number > 1_048_576:
-                    raise ValueError("Excel worksheet exceeds the maximum row number.")
                 for cell in cells:
                     if cell.data_type in ("f", "e"):
                         problem = "a formula" if cell.data_type == "f" else "an Excel error"
@@ -140,12 +260,13 @@ def _excel_rows(
             raise ValueError("Unable to read this Excel worksheet.") from None
 
 
-def _csv_rows(data: bytes, issues: list[str]) -> Iterator[_FileRow]:
+def _csv_rows(data: bytes, issues: _Issues) -> Iterator[_FileRow]:
     try:
         contents = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise ValueError("CSV must be encoded as UTF-8.") from None
     reader = csv.reader(StringIO(contents, newline=""), strict=True)
+    row_count = 0
     while True:
         number = reader.line_num + 1
         try:
@@ -155,6 +276,12 @@ def _csv_rows(data: bytes, issues: list[str]) -> Iterator[_FileRow]:
         except csv.Error:
             issues.append(f"Row {number}: invalid CSV formatting.")
             return
+        if len(row) > _MAX_COLUMNS:
+            raise ValueError(f"CSV exceeds the {_MAX_COLUMNS}-column limit.")
+        if row and any(row):
+            row_count += 1
+            if row_count > _MAX_ROWS:
+                raise ValueError(f"CSV exceeds the {_MAX_ROWS}-row limit.")
         yield number, tuple(row)
 
 
@@ -186,8 +313,14 @@ def _parse_periods(value: object) -> int | None:
     return None
 
 
-def _parse_rows(rows: Iterator[_FileRow], issues: list[str]) -> list[TimetableRow]:
+def _check_cell_lengths(number: int, cells: tuple[object, ...]) -> None:
+    if any(isinstance(value, str) and len(value) > _MAX_CELL_CHARS for value in cells):
+        raise ValueError(f"Row {number}: cells must contain at most {_MAX_CELL_CHARS} characters.")
+
+
+def _parse_rows(rows: Iterator[_FileRow], issues: _Issues) -> list[TimetableRow]:
     _, header = next(rows, (1, ()))
+    _check_cell_lengths(1, header)
     headings = tuple(value for value in header if not _blank(value))
     if (
         len(headings) != len(COLUMNS)
@@ -200,6 +333,7 @@ def _parse_rows(rows: Iterator[_FileRow], issues: list[str]) -> list[TimetableRo
     result: list[TimetableRow] = []
     intervals: dict[str, list[tuple[time, time, int, str, str]]] = {}
     for number, raw in rows:
+        _check_cell_lengths(number, raw)
         if all(_blank(value) for value in raw):
             continue
         if any(not _blank(value) for value in raw[len(COLUMNS) :]):
@@ -209,6 +343,12 @@ def _parse_rows(rows: Iterator[_FileRow], issues: list[str]) -> list[TimetableRo
         valid_name = name.strip() if isinstance(name, str) else ""
         if not valid_name:
             issues.append(f"Row {number}: enter a subject name.")
+        elif isinstance(name, str):
+            try:
+                validate_user_text(name)
+            except ValueError as error:
+                issues.append(f"Row {number}: subject name: {error}")
+                valid_name = ""
         if kind not in ("theory", "lab"):
             issues.append(f"Row {number}: kind {kind!r} isn't recognised - use theory or lab.")
         if day not in WEEKDAYS:
@@ -275,7 +415,7 @@ def parse_timetable_rows(
     filename: str, data: bytes, *, sheet_name: str | None = None
 ) -> list[TimetableRow]:
     """Return validated manual-editor rows, or report all errors without applying anything."""
-    issues: list[str] = []
+    issues = _Issues()
     if _check_upload(filename, data) == ".csv":
         return _parse_rows(_csv_rows(data, issues), issues)
     workbook = _open_workbook(data)
