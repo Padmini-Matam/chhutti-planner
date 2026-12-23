@@ -100,9 +100,17 @@ Every PR has a decisions comment (finding → accept / fix / reject with a reaso
 
 | PR | What | Review outcome |
 |---|---|---|
-| TODO #… | P1–P7 build steps | TODO: one line each from the PR decisions comments |
-| #18 | TODO title | Merged before the app-review P1 fixes were applied; **follow-up PR #19 fixed all 9 app-review findings plus 2 GitHub findings** |
+| #1 | P1: Contracts and skeleton | Two reviews; decisions on the PR. Built with the legacy GPT-6-Sol by mistake (logged honestly) |
+| #13 | P2: Rule packs | Two reviews; decisions on the PR |
+| #14 | P3: Schedule and ledger | Two reviews; decisions on the PR |
+| #15 | P4: Calculation engine | Two reviews; decisions on the PR |
+| #16 | P5: Leave and recovery | Two reviews; decisions on the PR |
+| #17 | P6: JSON and timetable sharing | Two reviews; decisions on the PR |
+| #18 | P7: Setup and snapshot updates | Merged before the app-review P1 fixes were applied; **follow-up PR #19 fixed all 9 app-review findings plus 2 GitHub findings** |
 | #19 | Fixes from #18 reviews | 11 findings fixed |
+| #20 | P8: Dashboard and planner | Two reviews plus a Terra visual review; decisions on the PR |
+| #21 | P8 polish: visual review follow-up | Fixes from the Terra visual review |
+| #22 | P11: Prepare deployment | Two reviews; decisions on the PR |
 | #23 | P11: live URL and deployment evidence | No major issues |
 | #24 | Automate: nightly checks, Codex skill, Osmania rule pack | No major issues; Osmania values checked by me against the official PDF |
 | #26 | Fix nightly live-site check | Root cause: missing cookie jar → redirect loop; fixed; actions moved to v7 |
