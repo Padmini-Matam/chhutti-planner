@@ -314,7 +314,7 @@ def show_math(
         if assumptions:
             st.write("**Assumptions**")
             for assumption in assumptions:
-                st.write(f"- {assumption}")
+                st.write(f"- {plain_markdown(assumption)}")
         if bucket is not None and bucket.margin_periods is not None:
             st.write(
                 f"Exact margin · {number(bucket.margin_periods)} {unit}. "
@@ -403,7 +403,7 @@ def show_math(
                         f"{periods} {unit}"
                     )
         if items:
-            st.write(f"Rule and data source · {items[0].source}")
+            st.write(f"Rule and data source · {plain_markdown(items[0].source)}")
 
 
 def _condonation(bucket: BucketResult, rules: RulePack) -> str:
@@ -580,7 +580,7 @@ def render_rule_note(rules: RulePack, *, compact: bool = False) -> None:
                 st.warning("Rules need confirmation", icon=":material/info:")
             with st.expander("Rules need confirmation" if compact else "Rule details"):
                 for item in items:
-                    st.write(f"- {item}")
+                    st.write(f"- {plain_markdown(item)}")
 
 
 def _save_recent_classes(

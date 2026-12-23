@@ -4,14 +4,17 @@ import json
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from decimal import Decimal
 from html import escape
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from openpyxl import Workbook
 from streamlit.testing.v1 import AppTest
 from streamlit.testing.v1.element_tree import Button, Checkbox, DateInput, Selectbox
 
 from chhutti.adapters.json_files import BackupState, export_backup, import_backup
-from chhutti.adapters.timetable_share import export_timetable
+from chhutti.adapters.timetable_share import export_timetable, preview_timetable
+from chhutti.adapters.timetable_upload import COLUMNS, timetable_template
 from chhutti.adapters.yaml_rules import load_rule_pack
 from chhutti.engine.models import AttendanceBucket, AttendanceRecord, AttendanceSnapshot
 from chhutti.engine.rules import unverified_items
@@ -151,6 +154,10 @@ def test_timetable_choice_and_welcome_copy() -> None:
     method = next(item for item in app.radio if item.label == "Timetable setup")
     method.set_value("Import a class timetable").run()
     assert any(item.label == "Import a .chhutti-timetable.json file" for item in app.file_uploader)
+    method.set_value("Upload Excel or CSV").run()
+    assert {"Download template (.xlsx)", "Download template (.csv)"} <= {
+        item.label for item in app.download_button
+    }
     assert not app.exception
     _step(app, "Backup")
     assert any(item.label == "Download my backup" for item in app.download_button)
@@ -275,6 +282,10 @@ def test_next_applies_import_and_requires_semester_reset() -> None:
     assert app.error
     assert app.session_state["setup_state"] == before
     _checkbox(app, "Reset my attendance").check().run()
+    _button(app, "Next").click().run()
+    assert app.radio(key="setup_step").value == "Timetable"
+    assert app.session_state["setup_state"] == before
+    _checkbox(app, "Replace my existing timetable").check().run()
     _button(app, "Next").click().run()
     assert app.radio(key="setup_step").value == "Starting attendance"
     assert "✓ Timetable" in app.radio(key="setup_step").options
@@ -468,6 +479,8 @@ def test_imported_timetable_text_is_plain_text() -> None:
     assert sum(marker in item.value for item in app.text) == 3
     assert marker in app.dataframe[0].value["Subject"].tolist()
 
+    assert _button(app, "Apply timetable").proto.disabled
+    _checkbox(app, "Replace my existing timetable").check().run()
     _button(app, "Apply timetable").click().run()
     app.radio(key="navigation").set_value("Overview").run()
     assert not app.exception
@@ -493,9 +506,9 @@ def test_timetable_for_new_semester_requires_reset_confirmation() -> None:
     assert _button(app, "Apply timetable").proto.disabled
     assert app.session_state["setup_state"] == before
 
-    next(
-        checkbox for checkbox in app.checkbox if (checkbox.key or "").startswith("timetable_")
-    ).check().run()
+    _checkbox(app, "Replace my existing timetable").check().run()
+    assert _button(app, "Apply timetable").proto.disabled
+    _checkbox(app, "Reset my attendance").check().run()
     assert not _button(app, "Apply timetable").proto.disabled
     _button(app, "Apply timetable").click().run()
 
@@ -504,6 +517,267 @@ def test_timetable_for_new_semester_requires_reset_confirmation() -> None:
     assert after.semester.id == "next-semester"
     assert after.snapshot.quality == "unknown"
     assert after.snapshot.as_of == shared_state.semester.start_date
+
+
+def _spreadsheet_method(app: AppTest) -> None:
+    _step(app, "Timetable")
+    next(item for item in app.radio if item.label == "Timetable setup").set_value(
+        "Upload Excel or CSV"
+    ).run()
+
+
+def test_spreadsheet_import_on_empty_timetable() -> None:
+    app = _app()
+    _step(app, "Semester")
+    for label, value in (
+        ("Start date", date(2026, 9, 7)),
+        ("End date", date(2026, 12, 31)),
+        ("Exam cutoff", date(2026, 12, 23)),
+    ):
+        _date_input(app, label).set_value(value)
+    _button(app, "Next").click().run()
+    before = app.session_state["setup_state"]
+    assert not before.timetable.subjects
+    _spreadsheet_method(app)
+    app.file_uploader[0].upload("class.csv", timetable_template(".csv")).run()
+    assert not any(item.label == "Replace my existing timetable" for item in app.checkbox)
+    assert not _button(app, "Use this timetable").proto.disabled
+    assert app.session_state["setup_state"] == before
+    _button(app, "Use this timetable").click().run()
+    assert not app.exception
+    assert len(app.session_state["setup_state"].timetable.slots) == 2
+
+
+@pytest.mark.parametrize("extension", [".csv", ".xlsx"])
+def test_spreadsheet_preview_confirmation_apply_and_share(extension: str) -> None:
+    app = _sample_app()
+    before = app.session_state["setup_state"]
+    _spreadsheet_method(app)
+    app.file_uploader[0].upload(f"class{extension}", timetable_template(extension)).run()
+
+    assert not app.exception
+    assert not app.error
+    assert _button(app, "Use this timetable").proto.disabled
+    assert app.session_state["setup_state"] == before
+    assert [frame.value["Subject"].tolist() for frame in app.dataframe] == [
+        ["Data Structures"],
+        ["Programming Lab"],
+    ]
+    _checkbox(app, "Replace my existing timetable").check().run()
+    assert not _button(app, "Use this timetable").proto.disabled
+    _button(app, "Next").click().run()
+    assert app.session_state["setup_state"] == before
+    assert app.radio(key="setup_step").value == "Timetable"
+    _button(app, "Use this timetable").click().run()
+    assert not app.exception
+    assert not app.error
+    after = app.session_state["setup_state"]
+    assert after.semester == before.semester
+    assert after.timetable.revision == before.timetable.revision + 1
+    assert [(subject.name, subject.kind) for subject in after.timetable.subjects] == [
+        ("Data Structures", "theory"),
+        ("Programming Lab", "lab"),
+    ]
+    assert [slot.periods for slot in after.timetable.slots] == [1, 3]
+    download = next(
+        item for item in app.download_button if item.label == "Download class timetable"
+    )
+    assert not download.proto.disabled
+    share = export_timetable(after)
+    preview = preview_timetable(share)
+    assert preview.weekly_slot_count == 2
+    assert preview.periods_per_week == 4
+    # The classmate workflow can consume the uploaded timetable's share.
+    next(item for item in app.radio if item.label == "Timetable setup").set_value(
+        "Import a class timetable"
+    ).run()
+    app.file_uploader[0].upload("class.chhutti-timetable.json", share).run()
+    assert _button(app, "Apply timetable").proto.disabled
+    _checkbox(app, "Replace my existing timetable").check().run()
+    _button(app, "Apply timetable").click().run()
+    assert not app.exception
+    assert app.session_state["setup_state"].timetable == after.timetable
+
+
+def test_excel_sheet_selection_and_plain_text() -> None:
+    app = _sample_app()
+    _spreadsheet_method(app)
+    marker = "![x](https://example.com/x.png) <b>Lab</b>"
+    workbook = Workbook()
+    other = workbook.active
+    assert other is not None
+    other.title = "Other"
+    other.append(COLUMNS)
+    other.append(("Other subject", "theory", "Tuesday", "09:00", "10:00", 1))
+    sheet = workbook.create_sheet("Timetable")
+    sheet.append(COLUMNS)
+    sheet.append((marker, "lab", "Monday", time(9), time(12), 3))
+    buffer = BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    app.file_uploader[0].upload("class.xlsx", buffer.getvalue()).run()
+    assert not app.exception
+    assert _selectbox(app, "Worksheet").value == "Timetable"
+    assert app.dataframe[0].value["Subject"].tolist() == [marker]
+    assert not any(marker in item.value for item in [*app.markdown, *app.caption])
+
+    _checkbox(app, "Replace my existing timetable").check().run()
+    _selectbox(app, "Worksheet").select("Other").run()
+    assert app.dataframe[0].value["Subject"].tolist() == ["Other subject"]
+    assert _button(app, "Use this timetable").proto.disabled
+    _selectbox(app, "Worksheet").select("Timetable").run()
+    _checkbox(app, "Replace my existing timetable").check().run()
+    _button(app, "Use this timetable").click().run()
+    assert app.session_state["setup_state"].timetable.subjects[0].name == marker
+    assert app.dataframe[0].value["Subject"].tolist() == [marker]
+    app.radio(key="navigation").set_value("Overview").run()
+    assert not app.exception
+    assert not any(marker in item.value for item in [*app.markdown, *app.caption])
+
+
+def test_spreadsheet_errors_keep_saved_timetable() -> None:
+    app = _sample_app()
+    before = app.session_state["setup_state"]
+    _spreadsheet_method(app)
+    bad_day = "![bad](https://example.com/x.png)"
+    data = (",".join(COLUMNS) + f"\n,unknown,{bad_day},25:00,11:00,0\n").encode()
+    app.file_uploader[0].upload("class.csv", data).run()
+    assert app.error
+    assert sum(item.value.startswith("Row 2:") for item in app.text) == 5
+    assert any(bad_day in item.value for item in app.text)
+    assert not any(bad_day in item.value for item in [*app.markdown, *app.caption, *app.error])
+    assert not any(item.label == "Use this timetable" for item in app.button)
+    _button(app, "Next").click().run()
+    assert app.session_state["setup_state"] == before
+    assert app.radio(key="setup_step").value == "Timetable"
+
+
+def test_spreadsheet_keeps_extra_session_and_subject_after_confirmation(
+    backup_state: BackupState,
+) -> None:
+    app = _app()
+    _restore(app, backup_state)
+    before = app.session_state["setup_state"]
+    assert before.timetable.extra_sessions
+    _spreadsheet_method(app)
+    app.file_uploader[0].upload("class.csv", timetable_template(".csv")).run()
+    extra_subject = next(subject for subject in before.timetable.subjects if subject.id == "lab")
+    assert app.dataframe[-1].value["Subject"].tolist() == [extra_subject.name]
+    _checkbox(app, "Replace my existing timetable").check().run()
+    assert _button(app, "Use this timetable").proto.disabled
+    assert app.session_state["setup_state"] == before
+    _checkbox(app, "Keep these extra classes and their subjects").check().run()
+    _button(app, "Use this timetable").click().run()
+    updated = app.session_state["setup_state"]
+    assert not app.exception
+    assert extra_subject in updated.timetable.subjects
+    assert updated.timetable.extra_sessions == before.timetable.extra_sessions
+    assert {rec.subject_id for rec in updated.records} == {extra_subject.id}
+
+
+@pytest.mark.parametrize("start", ["08:00", "09:00"])
+def test_spreadsheet_extra_conflict_requires_resolution(
+    backup_state: BackupState, start: str
+) -> None:
+    app = _app()
+    _restore(app, backup_state)
+    before = app.session_state["setup_state"]
+    _spreadsheet_method(app)
+    data = (",".join(COLUMNS) + f"\nLab,lab,Sunday,{start},12:00,3\n").encode()
+    app.file_uploader[0].upload("collision.csv", data).run()
+    _checkbox(app, "Replace my existing timetable").check().run()
+    assert _button(app, "Use this timetable").proto.disabled
+    assert any("overlap" in warning.value.lower() for warning in app.warning)
+    assert app.session_state["setup_state"] == before
+    _checkbox(
+        app, "Remove these conflicting extra classes and their attendance entries"
+    ).check().run()
+    _button(app, "Use this timetable").click().run()
+    assert not app.exception
+    after = app.session_state["setup_state"]
+    assert not after.timetable.extra_sessions
+    assert not any(record.occurrence_id.startswith("private-makeup@") for record in after.records)
+    occurrences = expand_schedule(
+        after.semester, after.timetable, after.rule_pack, date(2026, 9, 13), date(2026, 9, 13)
+    )
+    assert len(occurrences) == 1
+    assert occurrences[0].weight == 3
+
+
+def test_spreadsheet_requires_confirmation_when_extra_class_end_is_unknown(
+    backup_state: BackupState,
+) -> None:
+    app = _app()
+    _restore(app, backup_state)
+    before = app.session_state["setup_state"]
+    _spreadsheet_method(app)
+    data = (",".join(COLUMNS) + "\nLab,lab,Sunday,11:00,14:00,3\n").encode()
+    app.file_uploader[0].upload("later.csv", data).run()
+    _checkbox(app, "Replace my existing timetable").check().run()
+    assert _button(app, "Use this timetable").proto.disabled
+    assert app.session_state["setup_state"] == before
+    next(
+        radio for radio in app.radio if radio.label == "Resolve these extra class times"
+    ).set_value("These extra classes finish before the uploaded classes start").run()
+    _button(app, "Use this timetable").click().run()
+    assert not app.exception
+    assert (
+        app.session_state["setup_state"].timetable.extra_sessions == before.timetable.extra_sessions
+    )
+
+
+def test_spreadsheet_limits_rendered_validation_messages() -> None:
+    app = _sample_app()
+    _spreadsheet_method(app)
+    data = (",".join(COLUMNS) + "\n" + ",x,x,x,x,0\n" * 100).encode()
+    app.file_uploader[0].upload("many-errors.csv", data).run()
+    assert sum(item.value.startswith("Row ") for item in app.text) == 20
+    assert any("…and 580 more" in item.value for item in app.text)
+
+
+def test_spreadsheet_cannot_replace_state_with_unexportable_timetable() -> None:
+    app = _sample_app()
+    before = app.session_state["setup_state"]
+    _spreadsheet_method(app)
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(COLUMNS)
+    for i in range(800):
+        j = i + 1
+        sheet.append(
+            (
+                f"Subject {i} " + "x" * 200,
+                "theory",
+                "Monday",
+                f"{i // 60:02}:{i % 60:02}",
+                f"{j // 60:02}:{j % 60:02}",
+                1,
+            )
+        )
+    buffer = BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    app.file_uploader[0].upload("large.xlsx", buffer.getvalue()).run()
+    assert any(
+        "backup" in error.value.lower() or "share" in error.value.lower() for error in app.error
+    )
+    assert not any(
+        button.label == "Use this timetable" and not button.proto.disabled for button in app.button
+    )
+    assert app.session_state["setup_state"] == before
+
+
+def test_manual_timetable_rejects_control_characters() -> None:
+    app = _sample_app()
+    _step(app, "Timetable")
+    before = app.session_state["setup_state"]
+    next(widget for widget in app.text_input if widget.label == "Subject").set_value("Lab\tName")
+    next(widget for widget in app.time_input if widget.label == "Start time").set_value(time(6))
+    next(widget for widget in app.time_input if widget.label == "End time").set_value(time(7))
+    _button(app, "Add class").click().run()
+    assert any("single-line" in error.value or "control" in error.value for error in app.error)
+    assert app.session_state["setup_state"] == before
 
 
 @pytest.mark.parametrize("new_start", [date(2026, 11, 1), date(2026, 12, 12)])

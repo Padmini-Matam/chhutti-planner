@@ -1,6 +1,6 @@
 """Edit, preview, share and cancel classes in the session timetable."""
 
-from datetime import date, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from hashlib import sha256
 from uuid import uuid4
 
@@ -8,16 +8,34 @@ import pandas as pd
 import streamlit as st
 from pydantic import ValidationError
 
-from chhutti.adapters.json_files import BackupState, scheduled_record_keys
+from chhutti.adapters.json_files import BackupState, export_backup, scheduled_record_keys
 from chhutti.adapters.timetable_share import apply_timetable, export_timetable, preview_timetable
-from chhutti.engine.models import AttendanceRecord, RulePack, Semester, Slot, Subject, Timetable
-from chhutti.engine.schedule import expand_schedule, last_counted_day
+from chhutti.adapters.timetable_upload import (
+    COLUMNS,
+    WEEKDAYS,
+    SpreadsheetValidationError,
+    parse_timetable_rows,
+    timetable_template,
+    worksheet_names,
+)
+from chhutti.engine.models import (
+    AttendanceRecord,
+    ExtraSession,
+    RulePack,
+    Semester,
+    Slot,
+    Subject,
+    Timetable,
+    validate_user_text,
+)
+from chhutti.engine.schedule import expand_schedule, extra_weekly_conflicts, last_counted_day
 from chhutti.ui._session import (
     DATE_FORMAT,
     DATE_INPUT_FORMAT,
     empty_state,
     finish_setup_step,
     json_upload,
+    limited_upload,
     mark_setup_dirty,
     save_state,
     unknown_snapshot,
@@ -25,8 +43,19 @@ from chhutti.ui._session import (
 )
 from chhutti.ui.components import plain_markdown
 
-_WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-_COLUMNS = ["Subject", "Kind", "Weekday", "Start time", "End time", "Periods"]
+_WEEKDAYS = list(WEEKDAYS)
+_COLUMNS = list(COLUMNS)
+
+
+def _confirm_replacement(state: BackupState | None, fingerprint: str) -> bool:
+    if not state or not state.timetable.subjects:
+        return True
+    st.warning(
+        "This will replace your saved timetable. Entries that no longer match may be removed."
+    )
+    return st.checkbox(
+        "Replace my existing timetable", key=widget_key("timetable", f"replace_{fingerprint}")
+    )
 
 
 def _render_import(state: BackupState | None, rule: RulePack, *, advance: bool) -> None:
@@ -64,17 +93,24 @@ def _render_import(state: BackupState | None, rule: RulePack, *, advance: bool) 
         hide_index=True,
         alt="Subjects and weekly periods in the imported timetable",
     )
+    fingerprint = sha256(data).hexdigest()
+    replace = _confirm_replacement(state, fingerprint)
     reset = False
     if preview.warning:
         st.warning(preview.warning)
         reset = st.checkbox(
-            "Reset my attendance", key=widget_key("timetable", sha256(data).hexdigest())
+            "Reset my attendance", key=widget_key("timetable", f"reset_{fingerprint}")
         )
-    apply_clicked = st.button("Apply timetable", disabled=bool(preview.warning and not reset))
+    apply_clicked = st.button(
+        "Apply timetable", disabled=not replace or bool(preview.warning and not reset)
+    )
     if not (apply_clicked or advance):
         return
     if preview.warning and not reset:
         st.error("Select Reset my attendance before importing this timetable.")
+        return
+    if not replace:
+        st.error("Confirm replacement of your existing timetable before importing.")
         return
     if state is None:
         semester = Semester(
@@ -119,6 +155,8 @@ def _render_import(state: BackupState | None, rule: RulePack, *, advance: bool) 
         )
     if result.dropped_records or result.dropped_snapshot_subject_ids or result.dropped_leave_plans:
         message += " Entries that no longer match the timetable were removed."
+    if not _can_export(updated):
+        return
     save_state(
         updated,
         message,
@@ -150,19 +188,29 @@ def _editor_rows(timetable: Timetable) -> pd.DataFrame:
     ).astype(dict.fromkeys(_COLUMNS[:-1], "string") | {"Periods": "Int64"})
 
 
-def _read_rows(rows: pd.DataFrame, state: BackupState) -> Timetable:
+def _read_rows(
+    rows: pd.DataFrame,
+    state: BackupState,
+    *,
+    preserve_unused_subjects: bool = True,
+    remove_extra_ids: frozenset[str] = frozenset(),
+) -> Timetable:
     timetable = state.timetable
     counting = state.rule_pack.counting
     existing_subjects = {(subject.name, subject.kind): subject for subject in timetable.subjects}
     existing_slots = {
         (slot.subject_id, slot.weekday, slot.start_time): slot.id for slot in timetable.slots
     }
-    extra_subjects = {session.subject_id for session in timetable.extra_sessions}
+    extra_sessions = [
+        session for session in timetable.extra_sessions if session.id not in remove_extra_ids
+    ]
+    extra_subjects = {session.subject_id for session in extra_sessions}
     previous_slot_subjects = {slot.subject_id for slot in timetable.slots}
     subjects = {
         subject.id: subject
         for subject in timetable.subjects
-        if subject.id in extra_subjects or subject.id not in previous_slot_subjects
+        if subject.id in extra_subjects
+        or (preserve_unused_subjects and subject.id not in previous_slot_subjects)
     }
     slots = []
     slot_keys = set()
@@ -170,6 +218,10 @@ def _read_rows(rows: pd.DataFrame, state: BackupState) -> Timetable:
         name, kind, day, start_text, end_text, periods = values
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"Row {row} · Subject: enter a subject name.")
+        try:
+            validate_user_text(name)
+        except ValueError as error:
+            raise ValueError(f"Row {row} · Subject: {error}") from None
         if not isinstance(kind, str) or kind not in ("theory", "lab"):
             raise ValueError(f"Row {row} · Kind: choose theory or lab.")
         if not isinstance(day, str) or day not in _WEEKDAYS:
@@ -179,7 +231,9 @@ def _read_rows(rows: pd.DataFrame, state: BackupState) -> Timetable:
             end = time.fromisoformat(end_text)
         except (TypeError, ValueError) as error:
             raise ValueError(f"Row {row} · Time: enter start and end times as HH:MM.") from error
-        if start.tzinfo != end.tzinfo or start >= end:
+        if start.tzinfo is not None or end.tzinfo is not None:
+            raise ValueError(f"Row {row} · Time: enter local times without a UTC offset.")
+        if start >= end:
             raise ValueError(f"Row {row} · Time: enter an end time later than the start time.")
         default = counting.default_lab_periods if kind == "lab" else counting.default_theory_periods
         weight = default if pd.isna(periods) else int(periods)
@@ -214,7 +268,7 @@ def _read_rows(rows: pd.DataFrame, state: BackupState) -> Timetable:
             semester_id=timetable.semester_id,
             subjects=list(subjects.values()),
             slots=slots,
-            extra_sessions=timetable.extra_sessions,
+            extra_sessions=extra_sessions,
         )
     except (TypeError, ValidationError) as error:
         raise ValueError(
@@ -222,15 +276,7 @@ def _read_rows(rows: pd.DataFrame, state: BackupState) -> Timetable:
         ) from error
 
 
-def _save_rows(rows: pd.DataFrame, state: BackupState, *, advance: bool = False) -> None:
-    try:
-        timetable = _read_rows(rows, state)
-    except ValueError as error:
-        st.error(plain_markdown(str(error)))
-        return
-    if advance and not timetable.subjects:
-        st.error("Add at least one class before moving on.")
-        return
+def _state_with_timetable(state: BackupState, timetable: Timetable) -> BackupState:
     applicable = scheduled_record_keys(
         state.semester, timetable, state.rule_pack, (record.date for record in state.records)
     )
@@ -248,16 +294,223 @@ def _save_rows(rows: pd.DataFrame, state: BackupState, *, advance: bool = False)
             if kept and snapshot.quality != "unknown"
             else unknown_snapshot(state.rule_pack, snapshot.as_of, timetable.subjects)
         )
+    return state.model_copy(
+        update={"timetable": timetable, "snapshot": snapshot, "records": records}
+    )
+
+
+def _can_export(state: BackupState) -> bool:
+    try:
+        # A future backup timestamp can include all six fractional second digits.
+        export_backup(
+            state.model_copy(update={"exported_at": datetime.now(UTC).replace(microsecond=999999)})
+        )
+        export_timetable(state)
+    except ValueError:
+        st.error(
+            "This timetable would exceed the 256 KB backup or share limit. "
+            "Reduce the number of classes or the length of subject names before saving."
+        )
+        return False
+    return True
+
+
+def _save_timetable(updated: BackupState, *, advance: bool = False, uploaded: bool = False) -> None:
     save_state(
-        state.model_copy(update={"timetable": timetable, "snapshot": snapshot, "records": records}),
-        "Timetable saved.",
+        updated,
+        "Timetable imported." if uploaded else "Timetable saved.",
         "timetable",
         "snapshot",
         "cancellations",
-        reset_evaluation=st.session_state.get("sample_semester_id") == state.semester.id,
+        reset_evaluation=st.session_state.get("sample_semester_id") == updated.semester.id,
         setup_saved=True,
         advance=advance,
     )
+
+
+def _save_rows(rows: pd.DataFrame, state: BackupState, *, advance: bool = False) -> None:
+    try:
+        timetable = _read_rows(rows, state)
+    except ValueError as error:
+        st.error(plain_markdown(str(error)))
+        return
+    if advance and not timetable.subjects:
+        st.error("Add at least one class before moving on.")
+        return
+    updated = _state_with_timetable(state, timetable)
+    if _can_export(updated):
+        _save_timetable(updated, advance=advance)
+
+
+def _conflict_rows(
+    conflicts: list[tuple[ExtraSession, Slot]], timetable: Timetable
+) -> list[dict[str, str]]:
+    names = {subject.id: subject.name for subject in timetable.subjects}
+    return [
+        {
+            "Date": extra.date.strftime(DATE_FORMAT),
+            "Extra class": names[extra.subject_id],
+            "Extra start": extra.start_time.isoformat(),
+            "Uploaded class": names[slot.subject_id],
+            "Uploaded time": f"{slot.start_time:%H:%M}–{slot.end_time:%H:%M}",
+        }
+        for extra, slot in conflicts
+    ]
+
+
+def _render_spreadsheet(state: BackupState | None, *, advance: bool) -> None:
+    st.subheader("Upload an Excel or CSV timetable")
+    st.caption(
+        "Download a template, replace the examples with your classes and keep the headers. "
+        "Use full weekday names, theory or lab, 24-hour HH:MM times and a positive whole "
+        "number of periods per class (including labs)."
+    )
+    with st.container(horizontal=True):
+        st.download_button(
+            "Download template (.xlsx)",
+            timetable_template(".xlsx"),
+            file_name="timetable-template.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            on_click="ignore",
+        )
+        st.download_button(
+            "Download template (.csv)",
+            timetable_template(".csv"),
+            file_name="timetable-template.csv",
+            mime="text/csv",
+            on_click="ignore",
+        )
+    if state is None:
+        (st.error if advance else st.info)(
+            "Save your semester dates before uploading your timetable."
+        )
+        return
+    uploaded = limited_upload(
+        "Upload timetable (.xlsx or .csv)", "timetable", field="spreadsheet", types=["xlsx", "csv"]
+    )
+    if uploaded is None:
+        if advance:
+            if state.timetable.subjects:
+                finish_setup_step(advance=True)
+                st.rerun()
+            st.error("Upload a timetable or enter your classes first.")
+        return
+    data = uploaded.getvalue()
+    fingerprint = sha256(data).hexdigest()
+    try:
+        names = worksheet_names(uploaded.name, data)
+        sheet = None
+        if len(names) > 1:
+            sheet = st.selectbox(
+                "Worksheet",
+                names,
+                index=names.index("Timetable") if "Timetable" in names else 0,
+                key=widget_key("timetable", f"sheet_{fingerprint}"),
+                on_change=mark_setup_dirty,
+            )
+        parsed = parse_timetable_rows(uploaded.name, data, sheet_name=sheet)
+    except SpreadsheetValidationError as error:
+        st.error("Fix these timetable problems and upload the corrected file.")
+        for issue in error.issues:
+            st.text(issue)
+        if error.summary:
+            st.text(error.summary)
+        return
+    except ValueError as error:
+        st.error("Unable to import this timetable.")
+        st.text(str(error))
+        return
+
+    fingerprint = sha256(data + (sheet or "").encode("utf-8")).hexdigest()
+    rows = pd.DataFrame(parsed, columns=_COLUMNS)
+    try:
+        proposed = _read_rows(rows, state, preserve_unused_subjects=False)
+    except ValueError as error:
+        st.error(plain_markdown(str(error)))
+        return
+    st.subheader("Timetable preview")
+    for day in _WEEKDAYS:
+        classes = rows.loc[rows["Weekday"] == day].drop(columns="Weekday")
+        if not classes.empty:
+            st.write(day)
+            st.dataframe(classes.sort_values("Start time"), hide_index=True, alt=f"{day} classes")
+    replace = _confirm_replacement(state, fingerprint)
+    conflicts, uncertain = extra_weekly_conflicts(state.semester, proposed, state.rule_pack)
+    conflict_ids = {extra.id for extra, _ in conflicts}
+    resolved = True
+    if conflicts:
+        st.warning(
+            "These extra classes overlap uploaded weekly classes. "
+            "Correct the upload or confirm their removal."
+        )
+        st.dataframe(
+            _conflict_rows(conflicts, proposed),
+            hide_index=True,
+            alt="Overlapping extra and weekly classes",
+        )
+        resolved = st.checkbox(
+            "Remove these conflicting extra classes and their attendance entries",
+            key=widget_key("timetable", f"conflicts_{fingerprint}"),
+        )
+    if uncertain:
+        st.warning(
+            "These extra classes start before an uploaded class. Their end times are unknown, "
+            "so confirm they finish before that class starts."
+        )
+        st.dataframe(
+            _conflict_rows(uncertain, proposed),
+            hide_index=True,
+            alt="Extra classes with unknown end times",
+        )
+        resolution = st.radio(
+            "Resolve these extra class times",
+            [
+                "These extra classes finish before the uploaded classes start",
+                "Remove these extra classes and their attendance entries",
+            ],
+            index=None,
+            key=widget_key("timetable", f"extra_times_{fingerprint}"),
+        )
+        resolved = resolved and resolution is not None
+        if resolution == "Remove these extra classes and their attendance entries":
+            conflict_ids.update(extra.id for extra, _ in uncertain)
+    uploaded_subjects = {(row[0], row[1]) for row in parsed}
+    subjects = {subject.id: subject for subject in state.timetable.subjects}
+    extra_rows = [
+        {
+            "Subject": subjects[extra.subject_id].name,
+            "Kind": subjects[extra.subject_id].kind,
+            "Date": extra.date.strftime(DATE_FORMAT),
+            "Start time": extra.start_time.isoformat(),
+            "Periods": extra.periods,
+        }
+        for extra in state.timetable.extra_sessions
+        if extra.id not in conflict_ids
+        and (subjects[extra.subject_id].name, subjects[extra.subject_id].kind)
+        not in uploaded_subjects
+    ]
+    keep_extra = True
+    if extra_rows:
+        st.warning(
+            "These extra classes belong to subjects missing from your uploaded weekly timetable."
+        )
+        st.dataframe(extra_rows, hide_index=True, alt="Extra classes and their subjects to keep")
+        keep_extra = st.checkbox(
+            "Keep these extra classes and their subjects",
+            key=widget_key("timetable", f"extra_{fingerprint}"),
+        )
+    if conflict_ids and resolved:
+        proposed = _read_rows(
+            rows, state, preserve_unused_subjects=False, remove_extra_ids=frozenset(conflict_ids)
+        )
+    updated = _state_with_timetable(state, proposed)
+    exportable = _can_export(updated)
+    confirmed = replace and keep_extra and resolved and exportable
+    clicked = st.button("Use this timetable", disabled=not confirmed)
+    if clicked and confirmed:
+        _save_timetable(updated, uploaded=True)
+    elif clicked or advance:
+        st.error("Review the preview and select Use this timetable before moving on.")
 
 
 def _render_add_class() -> tuple[pd.DataFrame | None, bool]:
@@ -322,8 +575,8 @@ def render_timetable(
             st.caption("Save your classes to download the timetable for your classmates.")
         method = st.radio(
             "Timetable setup",
-            ["Import a class timetable", "Enter or edit classes"],
-            index=1,
+            ["Import a class timetable", "Upload Excel or CSV", "Enter or edit classes"],
+            index=2,
             key=widget_key("timetable", "method"),
             disabled=bool(st.session_state.get("setup_dirty")),
         )
@@ -332,6 +585,8 @@ def render_timetable(
         return
     if method == "Import a class timetable":
         _render_import(state, rule, advance=advance)
+    elif method == "Upload Excel or CSV":
+        _render_spreadsheet(state, advance=advance)
     elif state:
         pending_row, add_clicked = _render_add_class()
         st.subheader("Review and edit classes")

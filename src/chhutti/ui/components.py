@@ -29,14 +29,32 @@ _SCHOOL_ICON = (
 )
 
 
+def _literal_shortcodes(text: str) -> str:
+    # Streamlit preprocesses material icons and emoji even in ordinary Markdown text.
+    return re.sub(
+        r":(?:material/|streamlit:)?[\w\\+-]+:",
+        lambda match: match[0].replace(":", "&#58;"),
+        text,
+    )
+
+
 def plain_markdown(text: str) -> str:
     """Escape text interpolated into Streamlit's Markdown-rendering widgets."""
-    return re.sub(r"([\\\[\]<>*_\x60~$|!]|:(?=//))", lambda match: "\\" + match.group(0), text)
+    # Keep unexpected line breaks from forming new Markdown blocks, even in an error message.
+    text = " ".join(text.splitlines())
+    escaped = re.sub(
+        r"([\\\[\]<>*_\x60~$|!#&]|:(?=//)|(?<=www)\.|(?<=\w)@(?=\w))",
+        lambda match: "\\" + match.group(0),
+        text,
+        flags=re.IGNORECASE,
+    )
+    escaped = re.sub(r"^(\s*(?:\d+)?)([+.\-)])(?=\s)", r"\1\\\2", escaped)
+    return _literal_shortcodes(escaped)
 
 
-def _html_text(text: str) -> str:
+def plain_html(text: str) -> str:
     """Keep user text literal even when it contains Markdown or blank lines."""
-    return (
+    return _literal_shortcodes(
         escape(text)
         .replace("\r", "&#13;")
         .replace("\n", "&#10;")
@@ -59,8 +77,8 @@ def header_chip(label: str | None, cutoff: date | None) -> None:
     if label and cutoff:
         text = f"{label} · Cutoff {cutoff:%d %b %Y}"
         st.markdown(
-            f'<span class="ch-header-chip" title="{escape(text, quote=True)}" '
-            f'aria-label="{escape(text, quote=True)}">{_html_text(text)}</span>',
+            f'<span class="ch-header-chip" title="{plain_html(text)}" '
+            f'aria-label="{plain_html(text)}">{plain_html(text)}</span>',
             unsafe_allow_html=True,
         )
 
@@ -113,14 +131,14 @@ def status_card(
     st.markdown(
         f'<section class="ch-card ch-status {escape(tone, quote=True)}"><div>'
         f'<span class="ch-badge {escape(tone, quote=True)}">'
-        f"{_STATUS_ICON}{_html_text(badge)}</span>"
-        f"<h2>{_html_text(headline)}</h2>"
+        f"{_STATUS_ICON}{plain_html(badge)}</span>"
+        f"<h2>{plain_html(headline)}</h2>"
         + (
-            f'<p class="ch-estimate-caption">{_html_text(estimate_caption)}</p>'
+            f'<p class="ch-estimate-caption">{plain_html(estimate_caption)}</p>'
             if estimate_caption
             else ""
         )
-        + f"<p>{_html_text(detail)}</p></div>{ring}"
+        + f"<p>{plain_html(detail)}</p></div>{ring}"
         + (
             f'<div class="ch-status-scope">{_SCHOOL_ICON}'
             "Your college counts all subjects together.</div>"
@@ -139,8 +157,8 @@ def metric_tile(
     value_class = ' class="ch-nowrap"' if nowrap else ""
     st.markdown(
         f'<section class="ch-card ch-tile {escape(tone, quote=True)}">'
-        f"<span>{_html_text(label)}</span>"
-        f"<strong{value_class}>{_html_text(value)}</strong><small>{_html_text(detail)}</small></section>",
+        f"<span>{plain_html(label)}</span>"
+        f"<strong{value_class}>{plain_html(value)}</strong><small>{plain_html(detail)}</small></section>",
         unsafe_allow_html=True,
     )
 
@@ -158,9 +176,9 @@ def subject_card(name: str, bucket: BucketResult, attendance: str, detail: str =
     tone = "error" if bucket.threshold_met is False else "success" if bucket.threshold_met else ""
     st.markdown(
         f'<section class="ch-card ch-subject {tone}"><div class="ch-subject-head">'
-        f"<strong>{_html_text(name)}</strong><span>{_html_text(attendance)}</span></div>{bar}"
+        f"<strong>{plain_html(name)}</strong><span>{plain_html(attendance)}</span></div>{bar}"
         f"<small>Normal threshold · {_pct(bucket.threshold_pct)}%</small>"
-        f'<p class="ch-subject-detail">{_html_text(detail)}</p></section>',
+        f'<p class="ch-subject-detail">{plain_html(detail)}</p></section>',
         unsafe_allow_html=True,
     )
 
@@ -168,13 +186,13 @@ def subject_card(name: str, bucket: BucketResult, attendance: str, detail: str =
 def card(title: str, lines: list[str], *, badge: str = "", tone: str = "") -> None:
     """Render a labelled card, escaping all supplied text."""
     badge_html = (
-        f'<span class="ch-badge {escape(tone, quote=True)}">{_html_text(badge)}</span>'
+        f'<span class="ch-badge {escape(tone, quote=True)}">{plain_html(badge)}</span>'
         if badge
         else ""
     )
-    body = "".join(f'<p class="ch-number">{_html_text(line)}</p>' for line in lines)
+    body = "".join(f'<p class="ch-number">{plain_html(line)}</p>' for line in lines)
     st.markdown(
-        f'<section class="ch-card"><strong>{_html_text(title)}</strong>'
+        f'<section class="ch-card"><strong>{plain_html(title)}</strong>'
         f"{badge_html}{body}</section>",
         unsafe_allow_html=True,
     )

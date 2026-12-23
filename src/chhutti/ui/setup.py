@@ -1,7 +1,6 @@
 """Guide students through setup and manage personal backups in memory."""
 
 from datetime import UTC, date, datetime
-from html import escape
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -39,7 +38,7 @@ from chhutti.ui._session import (
     unknown_snapshot,
     widget_key,
 )
-from chhutti.ui.components import PRIVACY_NOTICE
+from chhutti.ui.components import PRIVACY_NOTICE, plain_html, plain_markdown
 from chhutti.ui.snapshot import render_snapshot
 from chhutti.ui.timetable import render_cancellations, render_timetable
 
@@ -235,7 +234,9 @@ def _render_rules(
         items = unverified_items(rule)
         with st.expander("Rule details"):
             for item in items:
-                st.markdown(f'<p class="ch-rule-detail">{escape(item)}</p>', unsafe_allow_html=True)
+                st.markdown(
+                    f'<p class="ch-rule-detail">{plain_html(item)}</p>', unsafe_allow_html=True
+                )
         if not items:
             st.caption("No unconfirmed items are listed for these rules.")
     if state and (
@@ -418,7 +419,7 @@ def _render_backup_body(state: BackupState | None, today: date, *, advance: bool
                     state.model_copy(update={"exported_at": datetime.now(UTC)})
                 )
             except ValueError as error:
-                st.error(str(error))
+                st.error(plain_markdown(str(error)))
         data = st.session_state.get("prepared_backup")
         downloaded = st.session_state.get("backup_downloaded_at")
         if downloaded:
@@ -443,7 +444,7 @@ def _render_backup_body(state: BackupState | None, today: date, *, advance: bool
             restored = import_backup(uploaded.getvalue())
             validate_restored_snapshot(restored, today)
         except ValueError as error:
-            st.error(str(error))
+            st.error(plain_markdown(str(error)))
         else:
             st.session_state.pop("custom_setup_rule", None)
             st.session_state.pop("setup_draft_rule", None)
