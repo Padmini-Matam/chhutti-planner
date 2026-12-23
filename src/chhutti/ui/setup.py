@@ -32,6 +32,7 @@ from chhutti.ui._session import (
     unknown_snapshot,
     widget_key,
 )
+from chhutti.ui.components import PRIVACY_NOTICE
 from chhutti.ui.snapshot import render_snapshot
 from chhutti.ui.timetable import render_cancellations, render_timetable
 
@@ -39,6 +40,7 @@ _STANLEY = "Stanley 2023–24"
 _EXAMPLE = "Per-subject example"
 _CUSTOM = "My college's rules"
 _ALL_SECTIONS = ("rules", "semester", "timetable", "snapshot", "cancellations", "backup")
+_STEPS = ("Rules", "Semester", "Timetable", "Starting attendance", "Cancellations", "Backup")
 _SAMPLE_DATE = date(2026, 12, 11)
 
 
@@ -173,25 +175,34 @@ def _render_rules(state: BackupState | None, choices: dict[str, RulePack]) -> Ru
         st.header("1. Rules")
     with badge:
         st.markdown('<span class="ch-chip">Not yet confirmed</span>', unsafe_allow_html=True)
-    active = state.rule_pack if state else st.session_state.get("custom_setup_rule")
+    active = state.rule_pack if state else st.session_state.get("setup_draft_rule")
     labels = [*choices, _CUSTOM]
     initial = next(
         (label for label, rule in choices.items() if active and rule.id == active.id),
         _CUSTOM if active else _STANLEY,
     )
+    if state is None:
+        initial = st.session_state.get("setup_draft_choice", initial)
     selection = st.selectbox(
         "College rules", labels, index=labels.index(initial), key=widget_key("rules", "choice")
     )
+    if state is None:
+        st.session_state.setup_draft_choice = selection
     if selection == _CUSTOM:
         rule = active if active and active.status == "custom" else None
+        if state is None:
+            rule = st.session_state.get("custom_setup_rule")
         custom = _custom_form(rule)
         if custom is not None:
             if state:
                 _save_rule(state, custom)
             st.session_state.custom_setup_rule = custom
+            st.session_state.setup_draft_rule = custom
             st.rerun()
     else:
         rule = choices[selection]
+    if state is None:
+        st.session_state.setup_draft_rule = rule
 
     if rule is None:
         st.caption("Enter your college's rules to see which details need confirmation.")
@@ -341,8 +352,8 @@ def _set_backup_downloaded() -> None:
 
 
 def _render_backup_body(state: BackupState | None, today: date) -> None:
-    st.subheader("Backup")
-    st.caption("Refreshing the page loses unsaved changes. Download a backup to keep your setup.")
+    st.header("6. Backup")
+    st.caption("Keep this personal file to continue later. Prepare it first, then download it.")
     if state:
         if st.button("Prepare my backup"):
             try:
@@ -351,18 +362,24 @@ def _render_backup_body(state: BackupState | None, today: date) -> None:
                 )
             except ValueError as error:
                 st.error(str(error))
-        if data := st.session_state.get("prepared_backup"):
-            st.download_button(
-                "Download my backup",
-                data,
-                file_name="my.chhutti-backup.json",
-                mime="application/json",
-                on_click=_set_backup_downloaded,
-            )
+        data = st.session_state.get("prepared_backup")
         downloaded = st.session_state.get("backup_downloaded_at")
         if downloaded:
             local = downloaded.astimezone(ZoneInfo("Asia/Kolkata"))
             st.caption(f"Last download requested {local:{DATE_FORMAT}, %H:%M} IST")
+    else:
+        data = None
+        st.info("Save a semester or import a class timetable before downloading a backup.")
+    st.download_button(
+        "Download my backup",
+        data or b"",
+        file_name="my.chhutti-backup.json",
+        mime="application/json",
+        on_click=_set_backup_downloaded,
+        type="primary",
+        icon=":material/download:",
+        disabled=data is None,
+    )
     uploaded = json_upload("Load my backup", "backup")
     if uploaded is not None and st.button("Restore backup"):
         try:
@@ -372,12 +389,39 @@ def _render_backup_body(state: BackupState | None, today: date) -> None:
             st.error(str(error))
         else:
             st.session_state.pop("custom_setup_rule", None)
+            st.session_state.pop("setup_draft_rule", None)
+            st.session_state.pop("setup_draft_choice", None)
+            st.session_state.setup_completed = set()
             save_state(restored, "Backup loaded.", *_ALL_SECTIONS, reset_evaluation=True)
 
 
-def _render_backup(state: BackupState | None, today: date) -> None:
-    with st.container(border=True, key="setup-card-backup"):
-        _render_backup_body(state, today)
+def _move_step(current: str, target: str | None, *, complete: bool = False) -> None:
+    if complete:
+        st.session_state.setup_completed.add(current)
+    if target is None:
+        st.session_state.pending_navigation = "Overview"
+    else:
+        st.session_state.setup_step = target
+
+
+def _render_step_navigation(step: str) -> None:
+    index = _STEPS.index(step)
+    with st.container(horizontal=True, horizontal_alignment="distribute"):
+        st.button(
+            "Back",
+            disabled=index == 0,
+            on_click=_move_step,
+            args=(step, _STEPS[max(0, index - 1)]),
+            key="setup_back",
+        )
+        st.button(
+            "Done" if index == len(_STEPS) - 1 else "Next",
+            type="primary",
+            on_click=_move_step,
+            args=(step, _STEPS[index + 1] if index < len(_STEPS) - 1 else None),
+            kwargs={"complete": True},
+            key="setup_next",
+        )
 
 
 def local_today() -> date:
@@ -389,6 +433,9 @@ def load_sample(rule_dir: Path, today: date) -> None:
     """Load the existing synthetic Stanley example into the current session."""
     rule = load_rule_pack(rule_dir / "stanley-ou-2023.yaml")
     st.session_state.pop("custom_setup_rule", None)
+    st.session_state.pop("setup_draft_rule", None)
+    st.session_state.pop("setup_draft_choice", None)
+    st.session_state.setup_completed = set()
     st.session_state.pending_navigation = "Overview"
     sample = stanley_sample(rule, _SAMPLE_DATE)
     save_state(sample, "Loaded a made-up Stanley semester.", *_ALL_SECTIONS, sample=True)
@@ -397,14 +444,19 @@ def load_sample(rule_dir: Path, today: date) -> None:
 def render_setup(rule_dir: Path, today: date) -> None:
     """Render the complete setup and snapshot update flow."""
     st.header("Setup")
-    st.caption("Set your rules, semester, timetable and attendance. Return here to update them.")
-    st.markdown(
-        '<div class="ch-stepper" aria-label="Setup steps">'
-        '<span class="ch-step active"><b class="ch-step-number">1</b>Rules</span>'
-        '<span class="ch-step"><b class="ch-step-number">2</b>Semester</span>'
-        '<span class="ch-step"><b class="ch-step-number">3</b>Timetable</span>'
-        '<span class="ch-step"><b class="ch-step-number">4</b>Starting attendance</span></div>',
-        unsafe_allow_html=True,
+    st.caption(f"{PRIVACY_NOTICE} No name or account needed.")
+    completed = st.session_state.setdefault("setup_completed", set())
+    step = st.radio(
+        "Setup steps",
+        _STEPS,
+        horizontal=True,
+        format_func=lambda name: f"✓ {name}" if name in completed else name,
+        key="setup_step",
+        persist_state="session",
+    )
+    st.caption(
+        "Save changes before moving on. Next marks a step as reviewed, "
+        "and you can select any step above."
     )
     clear_prepared_backup()
     choices = {
@@ -441,6 +493,9 @@ def render_setup(rule_dir: Path, today: date) -> None:
                 and sample_allowed
             ):
                 st.session_state.pop("custom_setup_rule", None)
+                st.session_state.pop("setup_draft_rule", None)
+                st.session_state.pop("setup_draft_choice", None)
+                st.session_state.setup_completed = set()
                 st.session_state.pending_navigation = "Overview"
                 sample = per_subject_sample(choices[_EXAMPLE], _SAMPLE_DATE)
                 save_state(
@@ -452,14 +507,18 @@ def render_setup(rule_dir: Path, today: date) -> None:
     if state:
         st.text(state.semester.label)
 
-    with st.container(border=True, key="setup-card-rules"):
-        rule = _render_rules(state, choices)
-    with st.container(border=True, key="setup-card-semester"):
-        _render_semester(state, rule)
-    with st.container(border=True, key="setup-card-timetable"):
-        render_timetable(state, rule)
-    with st.container(border=True, key="setup-card-snapshot"):
-        render_snapshot(state, today)
-    with st.container(border=True, key="setup-card-cancellations"):
-        render_cancellations(state, today)
-    _render_backup(state, today)
+    rule = state.rule_pack if state else st.session_state.get("setup_draft_rule", choices[_STANLEY])
+    with st.container(border=True, key=f"setup-card-{_ALL_SECTIONS[_STEPS.index(step)]}"):
+        if step == "Rules":
+            _render_rules(state, choices)
+        elif step == "Semester":
+            _render_semester(state, rule)
+        elif step == "Timetable":
+            render_timetable(state, rule)
+        elif step == "Starting attendance":
+            render_snapshot(state, today)
+        elif step == "Cancellations":
+            render_cancellations(state, today)
+        else:
+            _render_backup_body(state, today)
+        _render_step_navigation(step)

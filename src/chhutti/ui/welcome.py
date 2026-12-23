@@ -30,6 +30,9 @@ def render_welcome(rule_dir: Path, today: date) -> None:
         </div><div class="ch-welcome">
         <h2>Can I take leave without falling short?</h2>
         <p>Plan your leave around your timetable and your college's attendance rules.</p>
+        <p><strong>Works with your college's own rules.</strong><br>
+        In Setup → Rules, choose My college's rules to enter your attendance requirements.</p>
+        <p>Set up once per class — classmates can import your timetable.</p>
         </div>""",
         unsafe_allow_html=True,
     )

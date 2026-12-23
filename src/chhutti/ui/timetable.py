@@ -272,10 +272,32 @@ def _render_add_class(state: BackupState) -> None:
 def render_timetable(state: BackupState | None, rule: RulePack | None) -> None:
     """Offer imported or manually entered weekly timetables and class-only export."""
     st.header("3. Timetable")
+    with st.container(border=True):
+        st.markdown("**Has a classmate already set up your class timetable? Import it**")
+        st.caption("Import a shared .chhutti-timetable.json file to skip manual entry.")
+        st.markdown("**Set it up once and share it with your class**")
+        if state and state.timetable.subjects:
+            try:
+                data = export_timetable(state)
+            except ValueError as error:
+                st.error(str(error))
+            else:
+                st.download_button(
+                    "Download class timetable",
+                    data,
+                    file_name="class.chhutti-timetable.json",
+                    mime="application/json",
+                    on_click="ignore",
+                    icon=":material/share:",
+                )
+        else:
+            st.caption("Save your classes to download the timetable for your classmates.")
+        method = st.radio(
+            "Timetable setup", ["Import a class timetable", "Enter or edit classes"], index=1
+        )
     if rule is None:
         st.info("Choose your college rules first.", icon=":material/info:")
         return
-    method = st.radio("Timetable setup", ["Enter or edit classes", "Import a class timetable"])
     if method == "Import a class timetable":
         _render_import(state, rule)
     elif state:
@@ -305,19 +327,6 @@ def render_timetable(state: BackupState | None, rule: RulePack | None) -> None:
             _save_rows(rows, state)
     else:
         st.info("Save the semester dates to enter your classes.", icon=":material/info:")
-    if state and state.timetable.subjects:
-        try:
-            data = export_timetable(state)
-        except ValueError as error:
-            st.error(str(error))
-        else:
-            st.download_button(
-                "Download class timetable",
-                data,
-                file_name="class.chhutti-timetable.json",
-                mime="application/json",
-                on_click="ignore",
-            )
 
 
 def render_cancellations(state: BackupState | None, today: date) -> None:

@@ -8,6 +8,11 @@ import streamlit as st
 
 from chhutti.engine.models import BucketResult
 
+PRIVACY_NOTICE = (
+    "Nothing is saved on the server. To continue later, download your backup and load it "
+    "next time. You can change anything in Setup at any time."
+)
+
 _CALENDAR = """<svg viewBox="0 0 24 24" aria-hidden="true" fill="none"
  stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
  <rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/>
@@ -49,8 +54,8 @@ def privacy_footer() -> None:
         '<footer class="ch-privacy"><svg viewBox="0 0 24 24" aria-hidden="true" '
         'fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="10" '
         'width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>'
-        "Your data is processed temporarily in server memory during this session and is never "
-        "saved, logged or shared.</footer>",
+        f"<span>{PRIVACY_NOTICE} No name or account needed. "
+        "Your data is processed temporarily in server memory during this session.</span></footer>",
         unsafe_allow_html=True,
     )
 
